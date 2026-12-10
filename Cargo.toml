@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core_model",
+    "crates/core_vm",
+    "crates/app_ui",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+authors = ["CadernoDigital"]
+license = "MIT"

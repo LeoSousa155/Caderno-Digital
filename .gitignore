@@ -1,0 +1,13 @@
+# Compiled output & Cargo working directories
+target/
+debug/
+
+# Dependency locking (tracked for binaries, ignored for libraries)
+Cargo.lock
+
+# Backup and temporary files
+**/*.rs.bk
+*.pdb
+rustc-ice-*.txt
+**/mutants.out*/
+.env

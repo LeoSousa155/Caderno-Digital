@@ -1,0 +1,7 @@
+[package]
+name = "core_vm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+core_model = { path = "../core_model" }
