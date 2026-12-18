@@ -208,13 +208,49 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 }
 
 fn platform_asset_name() -> &'static str {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
     {
-        "CadernoDigital-windows-x64.zip"
+        "CadernoDigital-windows-arm64.exe"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
     {
-        "CadernoDigital-linux-x64.tar.gz"
+        "CadernoDigital-windows-x86_64.exe"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "CadernoDigital-macos-arm64.tar.gz"
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        "CadernoDigital-macos-x86_64.tar.gz"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "CadernoDigital-linux-arm64.tar.gz"
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        "CadernoDigital-linux-x86_64.tar.gz"
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn platform_bin_name() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "CadernoDigital-macos-arm64"
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        "CadernoDigital-macos-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "CadernoDigital-linux-arm64"
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        "CadernoDigital-linux-x86_64"
     }
 }
 
@@ -290,23 +326,10 @@ fn download_and_extract_update(url: &str) -> Result<PathBuf, String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut ex = Command::new("tar");
-        ex.args(["-xf"])
-            .arg(&archive_path)
-            .arg("-C")
-            .arg(&stage_dir)
-            .creation_flags(CREATE_NO_WINDOW);
-        let status = ex.status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("Falha ao extrair atualização".to_string());
-        }
-        let exe_path = stage_dir.join("CadernoDigital-windows-x64.exe");
-        if exe_path.exists() {
-            Ok(exe_path)
+        if archive_path.exists() {
+            Ok(archive_path)
         } else {
-            Err("Executável não encontrado no pacote".to_string())
+            Err("Executável não encontrado após transferência".to_string())
         }
     }
 
@@ -322,7 +345,7 @@ fn download_and_extract_update(url: &str) -> Result<PathBuf, String> {
         if !status.success() {
             return Err("Falha ao extrair atualização".to_string());
         }
-        let bin_path = stage_dir.join("CadernoDigital-linux-x64");
+        let bin_path = stage_dir.join(platform_bin_name());
         if bin_path.exists() {
             Ok(bin_path)
         } else {

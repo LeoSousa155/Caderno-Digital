@@ -15,36 +15,71 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows Release
-    runs-on: windows-latest
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: CadernoDigital-windows-x86_64.exe
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: CadernoDigital-windows-arm64.exe
+
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release -p app_ui
+        run: cargo build --release -p app_ui --target ${{ matrix.target }}
 
-      - name: Package Windows artifact
+      - name: Package Windows executable
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist
-          Copy-Item target/release/app_ui.exe dist/CadernoDigital-windows-x64.exe
-          Compress-Archive -Path dist/CadernoDigital-windows-x64.exe -DestinationPath dist/CadernoDigital-windows-x64.zip
+          Copy-Item target/${{ matrix.target }}/release/app_ui.exe dist/${{ matrix.asset }}
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CadernoDigital-windows-x64
-          path: dist/CadernoDigital-windows-x64.zip
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
 
   build-linux:
-    name: Build Linux Release
-    runs-on: ubuntu-latest
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: CadernoDigital-linux-x86_64.tar.gz
+            bin_name: CadernoDigital-linux-x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: CadernoDigital-linux-arm64.tar.gz
+            bin_name: CadernoDigital-linux-arm64
+
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Install Linux GUI dependencies
         run: |
@@ -52,23 +87,63 @@ jobs:
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
 
       - name: Build release binary
-        run: cargo build --release -p app_ui
+        run: cargo build --release -p app_ui --target ${{ matrix.target }}
 
       - name: Package Linux artifact
         run: |
           mkdir -p dist
-          cp target/release/app_ui dist/CadernoDigital-linux-x64
-          tar -czvf dist/CadernoDigital-linux-x64.tar.gz -C dist CadernoDigital-linux-x64
+          cp target/${{ matrix.target }}/release/app_ui dist/${{ matrix.bin_name }}
+          tar -czvf dist/${{ matrix.asset }} -C dist ${{ matrix.bin_name }}
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CadernoDigital-linux-x64
-          path: dist/CadernoDigital-linux-x64.tar.gz
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            asset: CadernoDigital-macos-arm64.tar.gz
+            bin_name: CadernoDigital-macos-arm64
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            asset: CadernoDigital-macos-x86_64.tar.gz
+            bin_name: CadernoDigital-macos-x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release -p app_ui --target ${{ matrix.target }}
+
+      - name: Package macOS artifact
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/app_ui dist/${{ matrix.bin_name }}
+          tar -czvf dist/${{ matrix.asset }} -C dist ${{ matrix.bin_name }}
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
 
   publish-release:
     name: Publish GitHub Release
-    needs: [ build-windows, build-linux ]
+    needs: [ build-windows, build-linux, build-macos ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -81,5 +156,9 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            artifacts/CadernoDigital-windows-x64/CadernoDigital-windows-x64.zip
-            artifacts/CadernoDigital-linux-x64/CadernoDigital-linux-x64.tar.gz
+            artifacts/CadernoDigital-windows-x86_64.exe/CadernoDigital-windows-x86_64.exe
+            artifacts/CadernoDigital-windows-arm64.exe/CadernoDigital-windows-arm64.exe
+            artifacts/CadernoDigital-linux-x86_64.tar.gz/CadernoDigital-linux-x86_64.tar.gz
+            artifacts/CadernoDigital-linux-arm64.tar.gz/CadernoDigital-linux-arm64.tar.gz
+            artifacts/CadernoDigital-macos-arm64.tar.gz/CadernoDigital-macos-arm64.tar.gz
+            artifacts/CadernoDigital-macos-x86_64.tar.gz/CadernoDigital-macos-x86_64.tar.gz
