@@ -23,7 +23,7 @@ use crate::fonts::register_system_fonts;
 use crate::notebook_view::{draw_notebook_view, NotebookViewContext};
 use crate::ribbon_ui::{build_text_tool, RibbonState, RibbonTab};
 use crate::textures::generate_paper_texture_image;
-use crate::updater::{open_url_in_browser, UpdateChecker, UpdateStatus};
+use crate::updater::{apply_update_and_restart, open_url_in_browser, UpdateChecker, UpdateStatus};
 
 pub struct CadernoApp {
     pub library: LibraryViewModel,
@@ -334,26 +334,69 @@ impl CadernoApp {
             });
         });
 
-        if let UpdateStatus::Available(info) = self.updater.status.clone() {
-            egui::TopBottomPanel::top("update_banner").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "🚀 Nova atualização disponível: {} (atual: v{})",
-                            info.latest_version,
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .strong()
-                        .color(egui::Color32::from_rgb(245, 214, 148)),
-                    );
-                    if ui.button("Instalar / Transferir").clicked() {
-                        open_url_in_browser(&info.release_url);
-                    }
-                    if ui.button("Mais tarde").clicked() {
-                        self.updater.dismiss();
-                    }
+        match self.updater.status.clone() {
+            UpdateStatus::Downloading(info) => {
+                egui::TopBottomPanel::top("update_banner").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "⬇ A transferir nova versão {} em segundo plano...",
+                                info.latest_version
+                            ))
+                            .strong()
+                            .color(egui::Color32::from_rgb(245, 214, 148)),
+                        );
+                        if ui.button("Ocultar").clicked() {
+                            self.updater.dismiss();
+                        }
+                    });
                 });
-            });
+            }
+            UpdateStatus::ReadyToRestart { info, staged_exe } => {
+                egui::TopBottomPanel::top("update_banner").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "🚀 Nova atualização {} pronta a aplicar (atual: v{})",
+                                info.latest_version,
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .strong()
+                            .color(egui::Color32::from_rgb(160, 235, 175)),
+                        );
+                        if ui.button("Reiniciar e Atualizar").clicked() {
+                            if let Err(err) = apply_update_and_restart(&staged_exe) {
+                                self.updater.status = UpdateStatus::Error(err);
+                            }
+                        }
+                        if ui.button("Mais tarde").clicked() {
+                            self.updater.dismiss();
+                        }
+                    });
+                });
+            }
+            UpdateStatus::Available(info) => {
+                egui::TopBottomPanel::top("update_banner").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "🚀 Nova atualização disponível: {} (atual: v{})",
+                                info.latest_version,
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .strong()
+                            .color(egui::Color32::from_rgb(245, 214, 148)),
+                        );
+                        if ui.button("Abrir Release").clicked() {
+                            open_url_in_browser(&info.release_url);
+                        }
+                        if ui.button("Mais tarde").clicked() {
+                            self.updater.dismiss();
+                        }
+                    });
+                });
+            }
+            _ => {}
         }
     }
 }

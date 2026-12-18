@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -6,6 +8,7 @@ use std::thread;
 pub struct UpdateInfo {
     pub latest_version: String,
     pub release_url: String,
+    pub download_url: Option<String>,
     pub notes: String,
 }
 
@@ -15,18 +18,29 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     Available(UpdateInfo),
+    Downloading(UpdateInfo),
+    ReadyToRestart {
+        info: UpdateInfo,
+        staged_exe: PathBuf,
+    },
     Dismissed(UpdateInfo),
     Error(String),
 }
 
+enum UpdaterMsg {
+    CheckDone(Result<Option<UpdateInfo>, String>),
+    DownloadDone(UpdateInfo, Result<PathBuf, String>),
+}
+
 pub struct UpdateChecker {
     pub status: UpdateStatus,
-    rx: Option<Receiver<Result<Option<UpdateInfo>, String>>>,
+    rx: Option<Receiver<UpdaterMsg>>,
     repo: String,
 }
 
 impl UpdateChecker {
     pub fn new() -> Self {
+        cleanup_old_executable();
         let repo = option_env!("CADERNO_GITHUB_REPO")
             .unwrap_or("LeoSousa155/Caderno-Digital")
             .to_string();
@@ -40,7 +54,10 @@ impl UpdateChecker {
     }
 
     pub fn start_check(&mut self) {
-        if matches!(self.status, UpdateStatus::Checking) {
+        if matches!(
+            self.status,
+            UpdateStatus::Checking | UpdateStatus::Downloading(_)
+        ) {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -50,27 +67,71 @@ impl UpdateChecker {
 
         thread::spawn(move || {
             let res = fetch_latest_release(&repo);
-            let _ = tx.send(res);
+            let _ = tx.send(UpdaterMsg::CheckDone(res));
+        });
+    }
+
+    fn start_download(&mut self, info: UpdateInfo) {
+        let Some(url) = info.download_url.clone() else {
+            self.status = UpdateStatus::Available(info);
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.status = UpdateStatus::Downloading(info.clone());
+        self.rx = Some(rx);
+
+        thread::spawn(move || {
+            let res = download_and_extract_update(&url);
+            let _ = tx.send(UpdaterMsg::DownloadDone(info, res));
         });
     }
 
     pub fn poll(&mut self) {
-        let Some(rx) = self.rx.as_ref() else {
+        let msg = {
+            let Some(rx) = self.rx.as_ref() else {
+                return;
+            };
+            rx.try_recv().ok()
+        };
+
+        let Some(msg) = msg else {
             return;
         };
-        if let Ok(result) = rx.try_recv() {
-            self.rx = None;
-            self.status = match result {
-                Ok(Some(info)) => UpdateStatus::Available(info),
-                Ok(None) => UpdateStatus::UpToDate,
-                Err(err) => UpdateStatus::Error(err),
-            };
+        self.rx = None;
+
+        match msg {
+            UpdaterMsg::CheckDone(Ok(Some(info))) => {
+                // Descarrega automaticamente em segundo plano quando há uma nova versão
+                if info.download_url.is_some() {
+                    self.start_download(info);
+                } else {
+                    self.status = UpdateStatus::Available(info);
+                }
+            }
+            UpdaterMsg::CheckDone(Ok(None)) => {
+                self.status = UpdateStatus::UpToDate;
+            }
+            UpdaterMsg::CheckDone(Err(err)) => {
+                self.status = UpdateStatus::Error(err);
+            }
+            UpdaterMsg::DownloadDone(info, Ok(staged_exe)) => {
+                self.status = UpdateStatus::ReadyToRestart { info, staged_exe };
+            }
+            UpdaterMsg::DownloadDone(info, Err(_)) => {
+                // Fallback: permite abrir a página da release manualmente
+                self.status = UpdateStatus::Available(info);
+            }
         }
     }
 
     pub fn dismiss(&mut self) {
-        if let UpdateStatus::Available(info) = &self.status {
-            self.status = UpdateStatus::Dismissed(info.clone());
+        match &self.status {
+            UpdateStatus::Available(info)
+            | UpdateStatus::Downloading(info)
+            | UpdateStatus::ReadyToRestart { info, .. } => {
+                self.status = UpdateStatus::Dismissed(info.clone());
+            }
+            _ => {}
         }
     }
 }
@@ -79,6 +140,50 @@ impl Default for UpdateChecker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Remove o executável `.old` deixado pela atualização anterior.
+pub fn cleanup_old_executable() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = old_exe_path(&exe);
+        if old.exists() {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+fn old_exe_path(exe: &std::path::Path) -> PathBuf {
+    let mut os = exe.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
+
+/// Substitui o executável atual pelo binário transferido e reinicia a aplicação.
+pub fn apply_update_and_restart(staged_exe: &std::path::Path) -> Result<(), String> {
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let old_exe = old_exe_path(&current_exe);
+    if old_exe.exists() {
+        let _ = fs::remove_file(&old_exe);
+    }
+
+    fs::rename(&current_exe, &old_exe).map_err(|e| format!("Falha ao mover executável atual: {e}"))?;
+    if let Err(e) = fs::copy(staged_exe, &current_exe) {
+        // Restaura o executável original se a cópia falhar
+        let _ = fs::rename(&old_exe, &current_exe);
+        return Err(format!("Falha ao instalar novo executável: {e}"));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755));
+    }
+
+    Command::new(&current_exe)
+        .spawn()
+        .map_err(|e| format!("Falha ao reiniciar aplicação: {e}"))?;
+
+    std::process::exit(0);
 }
 
 /// Compara duas versões semânticas (ex.: "0.1.0" vs "v0.2.0").
@@ -102,13 +207,24 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     lat > cur
 }
 
+fn platform_asset_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "CadernoDigital-windows-x64.zip"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "CadernoDigital-linux-x64.tar.gz"
+    }
+}
+
 fn fetch_latest_release(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsSL",
         "--max-time",
-        "5",
+        "8",
         "-H",
         "Accept: application/vnd.github+json",
         "-H",
@@ -134,17 +250,100 @@ fn fetch_latest_release(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let html_url = extract_json_string(&body, "html_url")
         .unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
     let notes = extract_json_string(&body, "body").unwrap_or_default();
+    let download_url = extract_asset_download_url(&body, platform_asset_name());
 
     let current = env!("CARGO_PKG_VERSION");
     if is_newer_version(current, &tag) {
         Ok(Some(UpdateInfo {
             latest_version: tag,
             release_url: html_url,
+            download_url,
             notes,
         }))
     } else {
         Ok(None)
     }
+}
+
+fn download_and_extract_update(url: &str) -> Result<PathBuf, String> {
+    let stage_dir = std::env::temp_dir().join("caderno_digital_update");
+    let _ = fs::remove_dir_all(&stage_dir);
+    fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+
+    let archive_path = stage_dir.join(platform_asset_name());
+    let mut dl = Command::new("curl");
+    dl.args(["-fsSL", "-L", "--max-time", "60", "-o"])
+        .arg(&archive_path)
+        .arg(url);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        dl.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let dl_out = dl.output().map_err(|e| e.to_string())?;
+    if !dl_out.status.success() {
+        return Err("Falha ao transferir pacote de atualização".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut ex = Command::new("tar");
+        ex.args(["-xf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&stage_dir)
+            .creation_flags(CREATE_NO_WINDOW);
+        let status = ex.status().map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("Falha ao extrair atualização".to_string());
+        }
+        let exe_path = stage_dir.join("CadernoDigital-windows-x64.exe");
+        if exe_path.exists() {
+            Ok(exe_path)
+        } else {
+            Err("Executável não encontrado no pacote".to_string())
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let status = Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&stage_dir)
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("Falha ao extrair atualização".to_string());
+        }
+        let bin_path = stage_dir.join("CadernoDigital-linux-x64");
+        if bin_path.exists() {
+            Ok(bin_path)
+        } else {
+            Err("Binário não encontrado no pacote".to_string())
+        }
+    }
+}
+
+pub fn extract_asset_download_url(json: &str, asset_name: &str) -> Option<String> {
+    let mut search_from = 0;
+    let needle = "\"browser_download_url\"";
+    while let Some(rel) = json[search_from..].find(needle) {
+        let abs = search_from + rel;
+        if let Some(url) = extract_json_string(&json[abs..], "browser_download_url") {
+            if url.ends_with(asset_name) {
+                return Some(url);
+            }
+        }
+        search_from = abs + needle.len();
+    }
+    None
 }
 
 fn extract_json_string(json: &str, key: &str) -> Option<String> {
@@ -219,6 +418,15 @@ mod tests {
         assert_eq!(
             extract_json_string(sample, "html_url").as_deref(),
             Some("https://github.com/a/b/releases/tag/v0.2.0")
+        );
+    }
+
+    #[test]
+    fn extract_asset_download_url_finds_matching_platform_asset() {
+        let sample = r#"{"assets":[{"browser_download_url":"https://github.com/a/b/releases/download/v0.2.0/CadernoDigital-linux-x64.tar.gz"},{"browser_download_url":"https://github.com/a/b/releases/download/v0.2.0/CadernoDigital-windows-x64.zip"}]}"#;
+        assert_eq!(
+            extract_asset_download_url(sample, "CadernoDigital-windows-x64.zip").as_deref(),
+            Some("https://github.com/a/b/releases/download/v0.2.0/CadernoDigital-windows-x64.zip")
         );
     }
 }
