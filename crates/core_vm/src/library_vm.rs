@@ -13,6 +13,7 @@ pub struct NotebookSummary {
     pub id: NotebookId,
     pub title: String,
     pub description: String,
+    pub group: Option<String>,
     pub cover: CoverStyle,
     pub last_edited_page: PageNumber,
     pub page_count: usize,
@@ -25,6 +26,7 @@ impl From<&Notebook> for NotebookSummary {
             id: nb.id.clone(),
             title: nb.title.clone(),
             description: nb.description.clone(),
+            group: nb.group.clone(),
             cover: nb.cover.clone(),
             last_edited_page: nb.last_edited_page,
             page_count: nb.page_count(),
@@ -39,6 +41,7 @@ pub enum LibraryCommand {
     Reload,
     CreateNotebook {
         title: String,
+        group: Option<String>,
         cover: CoverStyle,
         paper_pattern: PaperPattern,
         paper_age: f32,
@@ -50,6 +53,7 @@ pub enum LibraryCommand {
     UpdateNotebookMeta {
         id: NotebookId,
         title: String,
+        group: Option<String>,
         cover: CoverStyle,
     },
     UpdateNotebookInfo {
@@ -71,6 +75,7 @@ pub struct LibraryViewModel {
     notebooks: Vec<Notebook>,
     next_id_seq: u64,
     pub search_query: String,
+    pub group_filter: Option<String>,
     pub reorder_mode: bool,
 }
 
@@ -88,23 +93,47 @@ impl LibraryViewModel {
             notebooks,
             next_id_seq,
             search_query: String::new(),
+            group_filter: None,
             reorder_mode: false,
         })
+    }
+
+    fn normalize_group(group: Option<String>) -> Option<String> {
+        group.and_then(|g| {
+            let t = g.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        })
+    }
+
+    pub fn groups(&self) -> Vec<String> {
+        let mut set: Vec<String> = self
+            .notebooks
+            .iter()
+            .filter_map(|n| n.group.clone())
+            .collect();
+        set.sort();
+        set.dedup();
+        set
     }
 
     pub fn summaries(&self) -> Vec<NotebookSummary> {
         self.notebooks.iter().map(NotebookSummary::from).collect()
     }
 
-    /// Retorna cadernos filtrados pela barra de pesquisa por nome (case-insensitive).
+    /// Retorna cadernos filtrados pela barra de pesquisa e pelo grupo ativo.
     pub fn filtered_summaries(&self) -> Vec<NotebookSummary> {
         let query = self.search_query.trim().to_lowercase();
-        if query.is_empty() {
-            return self.summaries();
-        }
         self.notebooks
             .iter()
-            .filter(|n| n.title.to_lowercase().contains(&query))
+            .filter(|n| {
+                let matches_query =
+                    query.is_empty() || n.title.to_lowercase().contains(&query);
+                let matches_group = match &self.group_filter {
+                    None => true,
+                    Some(g) => n.group.as_deref() == Some(g.as_str()),
+                };
+                matches_query && matches_group
+            })
             .map(NotebookSummary::from)
             .collect()
     }
@@ -116,6 +145,7 @@ impl LibraryViewModel {
             }
             LibraryCommand::CreateNotebook {
                 title,
+                group,
                 cover,
                 paper_pattern,
                 paper_age,
@@ -123,6 +153,7 @@ impl LibraryViewModel {
                 let id = NotebookId::new(format!("nb-{}", self.next_id_seq));
                 self.next_id_seq += 1;
                 let mut nb = Notebook::new(id, title, cover);
+                nb.group = Self::normalize_group(group);
                 nb.paper_style = PaperStyle::with_pattern_and_age(paper_pattern, paper_age);
                 self.store.save(&nb)?;
                 self.notebooks.push(nb);
@@ -137,9 +168,15 @@ impl LibraryViewModel {
                     return Err(ModelError::NotFound(id));
                 }
             }
-            LibraryCommand::UpdateNotebookMeta { id, title, cover } => {
+            LibraryCommand::UpdateNotebookMeta {
+                id,
+                title,
+                group,
+                cover,
+            } => {
                 if let Some(nb) = self.notebooks.iter_mut().find(|n| n.id == id) {
                     nb.title = title;
+                    nb.group = Self::normalize_group(group);
                     nb.cover = cover;
                     self.store.save(nb)?;
                 } else {
@@ -223,6 +260,7 @@ mod tests {
 
         lib.dispatch(LibraryCommand::CreateNotebook {
             title: "Meu Caderno".into(),
+            group: Some("Estudos".into()),
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(10, 20, 30),
             },
@@ -234,6 +272,7 @@ mod tests {
         let summaries = lib.summaries();
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].paper_pattern, PaperPattern::Grid);
+        assert_eq!(summaries[0].group.as_deref(), Some("Estudos"));
         let id = summaries[0].id.clone();
 
         let new_cover = CoverStyle::SolidColor {
@@ -258,12 +297,21 @@ mod tests {
         for title in ["Cálculo", "Diário", "Álgebra"] {
             lib.dispatch(LibraryCommand::CreateNotebook {
                 title: title.into(),
+                group: if title == "Diário" {
+                    Some("Pessoal".into())
+                } else {
+                    Some("Matemática".into())
+                },
                 cover: CoverStyle::default(),
                 paper_pattern: PaperPattern::Ruled,
                 paper_age: 0.5,
             })
             .unwrap();
         }
+
+        lib.group_filter = Some("Matemática".into());
+        assert_eq!(lib.filtered_summaries().len(), 2);
+        lib.group_filter = None;
 
         lib.search_query = "diá".into();
         let filtered = lib.filtered_summaries();
@@ -282,11 +330,13 @@ mod tests {
         lib.dispatch(LibraryCommand::UpdateNotebookMeta {
             id: algebra_id,
             title: "Álgebra Linear".into(),
+            group: Some("Rascunhos".into()),
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(90, 40, 120),
             },
         })
         .unwrap();
         assert_eq!(lib.summaries()[0].title, "Álgebra Linear");
+        assert_eq!(lib.summaries()[0].group.as_deref(), Some("Rascunhos"));
     }
 }

@@ -66,12 +66,18 @@ pub struct StrokePoint {
     pub pressure: f32,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Traço vetorial desenhado na camada de tinta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
     pub id: StrokeId,
     pub color: ColorRgba,
     pub width: f32,
+    #[serde(default = "default_true")]
+    pub smooth: bool,
     pub points: Vec<StrokePoint>,
 }
 
@@ -82,6 +88,8 @@ pub struct TextBlock {
     pub x: f32,
     pub y: f32,
     pub width: f32,
+    #[serde(default)]
+    pub height: Option<f32>,
     pub content: String,
     pub font_size: f32,
     /// Nome da fonte do sistema (ex.: "Segoe UI", "Georgia", "Consolas").

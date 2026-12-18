@@ -4,8 +4,8 @@ use core_model::{
     CoverStyle, InMemoryNotebookStore, Notebook, NotebookId, PageNumber, StrokePoint,
 };
 use core_vm::{
-    BookAnimationState, GhostingResolver, LibraryCommand, LibraryViewModel, NotebookCommand,
-    ToolKind,
+    BookAnimationState, EraserMode, GhostingResolver, LibraryCommand, LibraryViewModel,
+    NotebookCommand, ToolKind,
 };
 
 fn p(n: usize) -> PageNumber {
@@ -161,6 +161,7 @@ fn undo_redo_works_for_pen_eraser_and_text() {
     // Borracha apaga o traço
     vm.dispatch(NotebookCommand::SelectTool(ToolKind::Eraser {
         radius: 15.0,
+        mode: EraserMode::WholeStroke,
     }))
     .unwrap();
     vm.dispatch(NotebookCommand::EraseAt {

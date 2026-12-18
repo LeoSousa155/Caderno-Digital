@@ -25,11 +25,29 @@ pub enum BookAnimationState {
     Closing { progress: f32 },
 }
 
+/// Modo de funcionamento da borracha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EraserMode {
+    /// Apaga o traço inteiro tocado pela borracha.
+    WholeStroke,
+    /// Apaga apenas a área sobreposta pelo pincel da borracha.
+    Area,
+}
+
+/// Formas geométricas suportadas pela ferramenta de desenho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShapeKind {
+    Line,
+    Rectangle,
+    Circle,
+    Arrow,
+}
+
 /// Ferramentas de escrita e seleção suportadas.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolKind {
     Pen { color: ColorRgba, width: f32 },
-    Eraser { radius: f32 },
+    Eraser { radius: f32, mode: EraserMode },
     Text {
         font_size: f32,
         color: ColorRgba,
@@ -38,8 +56,14 @@ pub enum ToolKind {
         underline: bool,
         strikethrough: bool,
     },
+    Shape {
+        kind: ShapeKind,
+        color: ColorRgba,
+        width: f32,
+    },
     RectSelect,
     LassoSelect,
+    Move,
 }
 
 impl Default for ToolKind {
@@ -100,6 +124,28 @@ pub enum NotebookCommand {
         id: TextBlockId,
         content: String,
     },
+    TransformTextBox {
+        page: PageNumber,
+        id: TextBlockId,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: Option<f32>,
+    },
+    UpdateTextBoxStyle {
+        page: PageNumber,
+        id: TextBlockId,
+        font_size: f32,
+        font_family: Option<String>,
+        bold: bool,
+        underline: bool,
+        strikethrough: bool,
+        color: ColorRgba,
+    },
+    SelectTextBox {
+        page: PageNumber,
+        id: TextBlockId,
+    },
     SelectByRect {
         page: PageNumber,
         min_x: f32,
@@ -112,6 +158,10 @@ pub enum NotebookCommand {
         polygon: Vec<(f32, f32)>,
     },
     SelectAllOnPage(PageNumber),
+    MoveSelection {
+        dx: f32,
+        dy: f32,
+    },
     DeleteSelection,
     ClearSelection,
     Undo,
@@ -121,6 +171,8 @@ pub enum NotebookCommand {
     SetPaperAge(f32),
     SetPaperNoise(f32),
     SetPaperPattern(PaperPattern),
+    SetPaperLineSpacing(f32),
+    SetPaperMarginEnabled(bool),
     SetPageTurnAnimation(bool),
     StartClosing,
     AddFavoriteColor(ColorRgba),
@@ -131,7 +183,11 @@ pub enum NotebookCommand {
 #[derive(Debug, Clone, PartialEq)]
 enum EditAction {
     AddStroke { page: PageNumber, stroke: Stroke },
-    EraseStrokes { page: PageNumber, removed: Vec<Stroke> },
+    ReplaceStrokes {
+        page: PageNumber,
+        removed: Vec<Stroke>,
+        added: Vec<Stroke>,
+    },
     AddTextBlock { page: PageNumber, block: TextBlock },
     UpdateTextBlock {
         page: PageNumber,
@@ -139,11 +195,98 @@ enum EditAction {
         old_content: String,
         new_content: String,
     },
+    TransformTextBlock {
+        page: PageNumber,
+        id: TextBlockId,
+        old_x: f32,
+        old_y: f32,
+        old_width: f32,
+        old_height: Option<f32>,
+        new_x: f32,
+        new_y: f32,
+        new_width: f32,
+        new_height: Option<f32>,
+    },
+    UpdateTextBlockStyle {
+        page: PageNumber,
+        id: TextBlockId,
+        old_font_size: f32,
+        old_font_family: Option<String>,
+        old_bold: bool,
+        old_underline: bool,
+        old_strikethrough: bool,
+        old_color: ColorRgba,
+        new_font_size: f32,
+        new_font_family: Option<String>,
+        new_bold: bool,
+        new_underline: bool,
+        new_strikethrough: bool,
+        new_color: ColorRgba,
+    },
+    MoveMixed {
+        page: PageNumber,
+        strokes: Vec<StrokeId>,
+        texts: Vec<TextBlockId>,
+        dx: f32,
+        dy: f32,
+    },
     DeleteMixed {
         page: PageNumber,
         strokes: Vec<Stroke>,
         texts: Vec<TextBlock>,
     },
+}
+
+/// Gera os pontos vetoriais de uma forma geométrica entre `start` e `end`.
+pub fn generate_shape_points(
+    kind: ShapeKind,
+    start: (f32, f32),
+    end: (f32, f32),
+) -> Vec<StrokePoint> {
+    let pt = |x: f32, y: f32| StrokePoint { x, y, pressure: 1.0 };
+    match kind {
+        ShapeKind::Line => vec![pt(start.0, start.1), pt(end.0, end.1)],
+        ShapeKind::Rectangle => vec![
+            pt(start.0, start.1),
+            pt(end.0, start.1),
+            pt(end.0, end.1),
+            pt(start.0, end.1),
+            pt(start.0, start.1),
+        ],
+        ShapeKind::Circle => {
+            let cx = (start.0 + end.0) * 0.5;
+            let cy = (start.1 + end.1) * 0.5;
+            let rx = (end.0 - start.0).abs() * 0.5;
+            let ry = (end.1 - start.1).abs() * 0.5;
+            let steps = 48;
+            (0..=steps)
+                .map(|i| {
+                    let angle = (i as f32 / steps as f32) * std::f32::consts::TAU;
+                    pt(cx + rx * angle.cos(), cy + ry * angle.sin())
+                })
+                .collect()
+        }
+        ShapeKind::Arrow => {
+            let dx = end.0 - start.0;
+            let dy = end.1 - start.1;
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let ux = dx / len;
+            let uy = dy / len;
+            let head_len = (len * 0.22).clamp(8.0, 22.0);
+            let wing = head_len * 0.55;
+            let bx = end.0 - ux * head_len;
+            let by = end.1 - uy * head_len;
+            let px = -uy * wing;
+            let py = ux * wing;
+            vec![
+                pt(start.0, start.1),
+                pt(end.0, end.1),
+                pt(bx + px, by + py),
+                pt(end.0, end.1),
+                pt(bx - px, by - py),
+            ]
+        }
+    }
 }
 
 /// Teste ponto-em-polígono (ray casting) para a ferramenta de seleção de laço.
@@ -361,14 +504,18 @@ impl NotebookViewModel {
                 if points.is_empty() {
                     return Ok(());
                 }
+                let smooth = !matches!(self.active_tool, ToolKind::Shape { .. });
                 let (color, width) = match &self.active_tool {
-                    ToolKind::Pen { color, width } => (*color, *width),
+                    ToolKind::Pen { color, width } | ToolKind::Shape { color, width, .. } => {
+                        (*color, *width)
+                    }
                     _ => (ColorRgba::rgb(28, 42, 68), 2.2),
                 };
                 let stroke = Stroke {
                     id: StrokeId(self.next_stroke_id),
                     color,
                     width,
+                    smooth,
                     points,
                 };
                 self.next_stroke_id += 1;
@@ -376,14 +523,22 @@ impl NotebookViewModel {
                 self.notebook.mark_page_edited(page);
             }
             NotebookCommand::EraseAt { page, x, y } => {
-                let radius = match &self.active_tool {
-                    ToolKind::Eraser { radius } => *radius,
-                    _ => 14.0,
+                let (radius, mode) = match &self.active_tool {
+                    ToolKind::Eraser { radius, mode } => (*radius, *mode),
+                    _ => (14.0, EraserMode::WholeStroke),
                 };
-                let removed = self.remove_strokes_near(page, x, y, radius);
-                if !removed.is_empty() {
-                    self.undo_stack
-                        .push(EditAction::EraseStrokes { page, removed });
+                let (removed, added) = match mode {
+                    EraserMode::WholeStroke => {
+                        (self.remove_strokes_near(page, x, y, radius), Vec::new())
+                    }
+                    EraserMode::Area => self.erase_area_at(page, x, y, radius),
+                };
+                if !removed.is_empty() || !added.is_empty() {
+                    self.undo_stack.push(EditAction::ReplaceStrokes {
+                        page,
+                        removed,
+                        added,
+                    });
                     self.redo_stack.clear();
                     self.notebook.mark_page_edited(page);
                 }
@@ -421,6 +576,7 @@ impl NotebookViewModel {
                     x,
                     y,
                     width,
+                    height: None,
                     content,
                     font_size,
                     font_family,
@@ -450,6 +606,102 @@ impl NotebookViewModel {
                         self.notebook.mark_page_edited(page);
                     }
                 }
+            }
+            NotebookCommand::TransformTextBox {
+                page,
+                id,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let old = self
+                    .notebook
+                    .page(page)
+                    .and_then(|p| p.layers.text_blocks.iter().find(|t| t.id == id))
+                    .map(|t| (t.x, t.y, t.width, t.height));
+                if let Some((old_x, old_y, old_width, old_height)) = old {
+                    let clamped_w = width.max(60.0);
+                    let clamped_h = height.map(|h| h.max(24.0));
+                    if (old_x - x).abs() > 0.01
+                        || (old_y - y).abs() > 0.01
+                        || (old_width - clamped_w).abs() > 0.01
+                        || old_height != clamped_h
+                    {
+                        self.apply_action(EditAction::TransformTextBlock {
+                            page,
+                            id,
+                            old_x,
+                            old_y,
+                            old_width,
+                            old_height,
+                            new_x: x,
+                            new_y: y,
+                            new_width: clamped_w,
+                            new_height: clamped_h,
+                        });
+                        self.notebook.mark_page_edited(page);
+                    }
+                }
+            }
+            NotebookCommand::UpdateTextBoxStyle {
+                page,
+                id,
+                font_size,
+                font_family,
+                bold,
+                underline,
+                strikethrough,
+                color,
+            } => {
+                let old = self
+                    .notebook
+                    .page(page)
+                    .and_then(|p| p.layers.text_blocks.iter().find(|t| t.id == id))
+                    .map(|t| {
+                        (
+                            t.font_size,
+                            t.font_family.clone(),
+                            t.bold,
+                            t.underline,
+                            t.strikethrough,
+                            t.color,
+                        )
+                    });
+                if let Some((old_fs, old_ff, old_b, old_u, old_s, old_c)) = old {
+                    if (old_fs - font_size).abs() > 0.01
+                        || old_ff != font_family
+                        || old_b != bold
+                        || old_u != underline
+                        || old_s != strikethrough
+                        || old_c != color
+                    {
+                        self.apply_action(EditAction::UpdateTextBlockStyle {
+                            page,
+                            id,
+                            old_font_size: old_fs,
+                            old_font_family: old_ff,
+                            old_bold: old_b,
+                            old_underline: old_u,
+                            old_strikethrough: old_s,
+                            old_color: old_c,
+                            new_font_size: font_size,
+                            new_font_family: font_family,
+                            new_bold: bold,
+                            new_underline: underline,
+                            new_strikethrough: strikethrough,
+                            new_color: color,
+                        });
+                        self.notebook.mark_page_edited(page);
+                    }
+                }
+            }
+            NotebookCommand::SelectTextBox { page, id } => {
+                self.selection = SelectionState {
+                    page: Some(page),
+                    strokes: Vec::new(),
+                    texts: vec![id],
+                };
             }
             NotebookCommand::SelectByRect {
                 page,
@@ -523,6 +775,22 @@ impl NotebookViewModel {
                     texts,
                 };
             }
+            NotebookCommand::MoveSelection { dx, dy } => {
+                if let Some(page) = self.selection.page {
+                    if (dx.abs() > 0.01 || dy.abs() > 0.01) && !self.selection.is_empty() {
+                        let strokes = self.selection.strokes.clone();
+                        let texts = self.selection.texts.clone();
+                        self.apply_action(EditAction::MoveMixed {
+                            page,
+                            strokes,
+                            texts,
+                            dx,
+                            dy,
+                        });
+                        self.notebook.mark_page_edited(page);
+                    }
+                }
+            }
             NotebookCommand::DeleteSelection => {
                 if let Some(page) = self.selection.page {
                     let sel_strokes = self.selection.strokes.clone();
@@ -595,6 +863,16 @@ impl NotebookViewModel {
             NotebookCommand::SetPaperPattern(pattern) => {
                 self.notebook.paper_style.pattern = pattern;
             }
+            NotebookCommand::SetPaperLineSpacing(spacing) => {
+                self.notebook.paper_style.line_spacing = spacing.clamp(12.0, 48.0);
+            }
+            NotebookCommand::SetPaperMarginEnabled(enabled) => {
+                self.notebook.paper_style.margin_color = if enabled {
+                    Some(ColorRgba::rgba(196, 92, 92, 160))
+                } else {
+                    None
+                };
+            }
             NotebookCommand::SetPageTurnAnimation(enabled) => {
                 self.page_turn_animation_enabled = enabled;
             }
@@ -666,11 +944,16 @@ impl NotebookViewModel {
                     p.layers.strokes.push(stroke.clone());
                 }
             }
-            EditAction::EraseStrokes { page, removed } => {
+            EditAction::ReplaceStrokes {
+                page,
+                removed,
+                added,
+            } => {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     p.layers
                         .strokes
                         .retain(|s| !removed.iter().any(|r| r.id == s.id));
+                    p.layers.strokes.extend(added.iter().cloned());
                 }
             }
             EditAction::AddTextBlock { page, block } => {
@@ -688,6 +971,70 @@ impl NotebookViewModel {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
                         t.content = new_content.clone();
+                    }
+                }
+            }
+            EditAction::TransformTextBlock {
+                page,
+                id,
+                new_x,
+                new_y,
+                new_width,
+                new_height,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
+                        t.x = *new_x;
+                        t.y = *new_y;
+                        t.width = *new_width;
+                        t.height = *new_height;
+                    }
+                }
+            }
+            EditAction::UpdateTextBlockStyle {
+                page,
+                id,
+                new_font_size,
+                new_font_family,
+                new_bold,
+                new_underline,
+                new_strikethrough,
+                new_color,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
+                        t.font_size = *new_font_size;
+                        t.font_family = new_font_family.clone();
+                        t.bold = *new_bold;
+                        t.underline = *new_underline;
+                        t.strikethrough = *new_strikethrough;
+                        t.color = *new_color;
+                    }
+                }
+            }
+            EditAction::MoveMixed {
+                page,
+                strokes,
+                texts,
+                dx,
+                dy,
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    for s in &mut p.layers.strokes {
+                        if strokes.contains(&s.id) {
+                            for pt in &mut s.points {
+                                pt.x += *dx;
+                                pt.y += *dy;
+                            }
+                        }
+                    }
+                    for t in &mut p.layers.text_blocks {
+                        if texts.contains(&t.id) {
+                            t.x += *dx;
+                            t.y += *dy;
+                        }
                     }
                 }
             }
@@ -717,8 +1064,15 @@ impl NotebookViewModel {
                 }
                 action.clone()
             }
-            EditAction::EraseStrokes { page, removed } => {
+            EditAction::ReplaceStrokes {
+                page,
+                removed,
+                added,
+            } => {
                 if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers
+                        .strokes
+                        .retain(|s| !added.iter().any(|a| a.id == s.id));
                     p.layers.strokes.extend(removed.iter().cloned());
                 }
                 action.clone()
@@ -738,6 +1092,73 @@ impl NotebookViewModel {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
                         t.content = old_content.clone();
+                    }
+                }
+                action.clone()
+            }
+            EditAction::TransformTextBlock {
+                page,
+                id,
+                old_x,
+                old_y,
+                old_width,
+                old_height,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
+                        t.x = *old_x;
+                        t.y = *old_y;
+                        t.width = *old_width;
+                        t.height = *old_height;
+                    }
+                }
+                action.clone()
+            }
+            EditAction::UpdateTextBlockStyle {
+                page,
+                id,
+                old_font_size,
+                old_font_family,
+                old_bold,
+                old_underline,
+                old_strikethrough,
+                old_color,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(t) = p.layers.text_blocks.iter_mut().find(|b| b.id == *id) {
+                        t.font_size = *old_font_size;
+                        t.font_family = old_font_family.clone();
+                        t.bold = *old_bold;
+                        t.underline = *old_underline;
+                        t.strikethrough = *old_strikethrough;
+                        t.color = *old_color;
+                    }
+                }
+                action.clone()
+            }
+            EditAction::MoveMixed {
+                page,
+                strokes,
+                texts,
+                dx,
+                dy,
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    for s in &mut p.layers.strokes {
+                        if strokes.contains(&s.id) {
+                            for pt in &mut s.points {
+                                pt.x -= *dx;
+                                pt.y -= *dy;
+                            }
+                        }
+                    }
+                    for t in &mut p.layers.text_blocks {
+                        if texts.contains(&t.id) {
+                            t.x -= *dx;
+                            t.y -= *dy;
+                        }
                     }
                 }
                 action.clone()
@@ -777,6 +1198,162 @@ impl NotebookViewModel {
         }
         p.layers.strokes = kept;
         removed
+    }
+
+    fn erase_area_at(
+        &mut self,
+        page: PageNumber,
+        x: f32,
+        y: f32,
+        radius: f32,
+    ) -> (Vec<Stroke>, Vec<Stroke>) {
+        let r2 = radius * radius;
+        let mut next_id = self.next_stroke_id;
+
+        let Some(p) = self.notebook.page_mut(page) else {
+            return (Vec::new(), Vec::new());
+        };
+
+        let mut kept = Vec::with_capacity(p.layers.strokes.len());
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+
+        let is_inside = |pt: StrokePoint| -> bool {
+            let dx = pt.x - x;
+            let dy = pt.y - y;
+            dx * dx + dy * dy <= r2
+        };
+
+        let lerp_pt = |a: StrokePoint, b: StrokePoint, t: f32| StrokePoint {
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+            pressure: a.pressure + (b.pressure - a.pressure) * t,
+        };
+
+        // Interseção exata segmento-círculo no intervalo (0, 1)
+        let segment_hits = |a: StrokePoint, b: StrokePoint| -> (Option<f32>, Option<f32>) {
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let fx = a.x - x;
+            let fy = a.y - y;
+            let aa = dx * dx + dy * dy;
+            if aa < 1e-6 {
+                return (None, None);
+            }
+            let bb = 2.0 * (fx * dx + fy * dy);
+            let cc = fx * fx + fy * fy - r2;
+            let disc = bb * bb - 4.0 * aa * cc;
+            if disc <= 0.0 {
+                return (None, None);
+            }
+            let sqrt_d = disc.sqrt();
+            let t1 = (-bb - sqrt_d) / (2.0 * aa);
+            let t2 = (-bb + sqrt_d) / (2.0 * aa);
+            (
+                (t1 > 0.0 && t1 < 1.0).then_some(t1),
+                (t2 > 0.0 && t2 < 1.0).then_some(t2),
+            )
+        };
+
+        for stroke in p.layers.strokes.drain(..) {
+            // Para curvas suaves, pré-suavizamos apenas se o segmento for longo, preservando os pontos originais;
+            // usando interseção exata segmento-círculo, não degradamos curvas em segmentos retos.
+            let pts = &stroke.points;
+            let mut any_hit = pts.iter().any(|&pt| is_inside(pt));
+            if !any_hit && pts.len() >= 2 {
+                any_hit = pts.windows(2).any(|w| {
+                    let (t1, t2) = segment_hits(w[0], w[1]);
+                    t1.is_some() || t2.is_some()
+                });
+            }
+
+            if !any_hit {
+                kept.push(stroke);
+                continue;
+            }
+
+            let mut fragments: Vec<Stroke> = Vec::new();
+            let mut current_run: Vec<StrokePoint> = Vec::new();
+
+            if pts.len() == 1 {
+                // Ponto único dentro do círculo é simplesmente apagado
+            } else {
+                if !is_inside(pts[0]) {
+                    current_run.push(pts[0]);
+                }
+                for w in pts.windows(2) {
+                    let a = w[0];
+                    let b = w[1];
+                    let a_in = is_inside(a);
+                    let b_in = is_inside(b);
+                    let (t1, t2) = segment_hits(a, b);
+
+                    match (a_in, b_in) {
+                        (false, false) => {
+                            if let (Some(enter), Some(exit)) = (t1, t2) {
+                                current_run.push(lerp_pt(a, b, enter));
+                                if current_run.len() >= 2 {
+                                    fragments.push(Stroke {
+                                        id: StrokeId(next_id),
+                                        color: stroke.color,
+                                        width: stroke.width,
+                                        smooth: stroke.smooth,
+                                        points: std::mem::take(&mut current_run),
+                                    });
+                                    next_id += 1;
+                                } else {
+                                    current_run.clear();
+                                }
+                                current_run.push(lerp_pt(a, b, exit));
+                            }
+                            current_run.push(b);
+                        }
+                        (false, true) => {
+                            if let Some(enter) = t1.or(t2) {
+                                current_run.push(lerp_pt(a, b, enter));
+                            }
+                            if !current_run.is_empty() {
+                                fragments.push(Stroke {
+                                    id: StrokeId(next_id),
+                                    color: stroke.color,
+                                    width: stroke.width,
+                                    smooth: stroke.smooth,
+                                    points: std::mem::take(&mut current_run),
+                                });
+                                next_id += 1;
+                            }
+                        }
+                        (true, false) => {
+                            if let Some(exit) = t2.or(t1) {
+                                current_run.push(lerp_pt(a, b, exit));
+                            }
+                            current_run.push(b);
+                        }
+                        (true, true) => {}
+                    }
+                }
+                if !current_run.is_empty() {
+                    fragments.push(Stroke {
+                        id: StrokeId(next_id),
+                        color: stroke.color,
+                        width: stroke.width,
+                        smooth: stroke.smooth,
+                        points: current_run,
+                    });
+                    next_id += 1;
+                }
+            }
+
+            removed.push(stroke);
+            for frag in fragments {
+                added.push(frag.clone());
+                kept.push(frag);
+            }
+        }
+
+        p.layers.strokes = kept;
+        self.next_stroke_id = next_id;
+        (removed, added)
     }
 }
 
@@ -855,5 +1432,93 @@ mod tests {
         vm.dispatch(NotebookCommand::Undo).unwrap();
         assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 1);
         assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks.len(), 1);
+    }
+
+    #[test]
+    fn area_eraser_splits_stroke_and_supports_undo() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-area"),
+            "Borracha Área",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+
+        let line = generate_shape_points(ShapeKind::Line, (0.0, 0.0), (100.0, 0.0));
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: line,
+        })
+        .unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 1);
+
+        vm.dispatch(NotebookCommand::SelectTool(ToolKind::Eraser {
+            radius: 12.0,
+            mode: EraserMode::Area,
+        }))
+        .unwrap();
+        vm.dispatch(NotebookCommand::EraseAt {
+            page: p1,
+            x: 50.0,
+            y: 0.0,
+        })
+        .unwrap();
+
+        // A linha deve ser partida em 2 fragmentos (antes e depois de x=50)
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 2);
+
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 1);
+    }
+
+    #[test]
+    fn move_selection_and_transform_text_box_support_undo() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-move"),
+            "Mover",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: vec![StrokePoint { x: 10.0, y: 10.0, pressure: 1.0 }],
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::AddTextBox {
+            page: p1,
+            x: 20.0,
+            y: 20.0,
+            width: 120.0,
+            content: "Texto".into(),
+        })
+        .unwrap();
+        let tid = vm.take_last_created_text_id().unwrap();
+
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        vm.dispatch(NotebookCommand::MoveSelection { dx: 15.0, dy: 25.0 })
+            .unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x, 25.0);
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].y, 45.0);
+
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x, 10.0);
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].y, 20.0);
+
+        vm.dispatch(NotebookCommand::TransformTextBox {
+            page: p1,
+            id: tid,
+            x: 50.0,
+            y: 60.0,
+            width: 240.0,
+            height: Some(90.0),
+        })
+        .unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].width, 240.0);
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].height, Some(90.0));
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].width, 120.0);
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].height, None);
     }
 }

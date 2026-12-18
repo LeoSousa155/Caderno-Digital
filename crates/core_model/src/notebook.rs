@@ -49,6 +49,12 @@ pub enum PaperPattern {
     Grid,
     /// Folha pontilhada.
     DotGrid,
+    /// Folha de partituras (pentagramas musicais de 5 linhas).
+    MusicStaff,
+    /// Folha com grelha isométrica.
+    Isometric,
+    /// Folha método Cornell (margem de tópicos, notas e resumo).
+    Cornell,
     /// Folha lisa.
     Blank,
 }
@@ -132,6 +138,8 @@ pub struct Notebook {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub group: Option<String>,
     pub cover: CoverStyle,
     /// Páginas 1-indexed armazenadas em ordem sequencial (sempre em número par >= 2).
     pub pages: Vec<Page>,
@@ -148,6 +156,7 @@ impl Notebook {
             id,
             title: title.into(),
             description: String::new(),
+            group: None,
             cover,
             pages: vec![
                 Page::new(PageNumber::new(1).expect("1 is non-zero")),

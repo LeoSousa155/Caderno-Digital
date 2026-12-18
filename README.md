@@ -1,45 +1,93 @@
-# CadernoDigital
+<div align="center">
+  <img src="icon.webp" alt="Caderno Digital" width="128" height="128" />
+  <h1>Caderno Digital</h1>
+  <p>
+    Aplicação desktop multiplataforma <strong>100% em Rust</strong> para cadernos digitais com estética de caderno físico, arquitetura <strong>MVVM</strong> e suporte a escrita mista (caneta, formas, texto e mesa digitalizadora).
+  </p>
 
-Aplicação desktop para Windows **100% em Rust**, seguindo arquitetura **MVVM**, para cadernos digitais com estética de caderno físico (papel quente pautado, vista dupla 1-indexed, ghosting sutil do verso, escrita mista e estante com capas customizáveis).
+  [![CI](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml)
+  [![Release](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml)
+  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+</div>
+
+---
+
+## Funcionalidades
+
+- **Estante e Grupos de Cadernos**: Organização visual em estante de madeira com pesquisa por nome, reordenação, capas customizáveis (cor sólida, desenho vetorial ou imagem) e filtragem por **grupos** (ex.: *Rascunhos*, *Música*, *Estudos*).
+- **Vista Dupla Realista**: Paginação 1-indexed com criação automática de pares de páginas, textura procedural de papel, efeito sutil de *ghosting* do verso da folha e animação de abertura e viragem de página.
+- **Personalização de Papel**: Suporte a folhas **Pautadas**, **Quadriculadas**, **Pontilhadas**, **Partitura (Musical)**, **Isométricas**, **Método Cornell** e **Em branco**, com ajuste de idade do papel, ruído/fibras, espaçamento entre linhas e margem.
+- **Ferramentas de Escrita e Desenho**:
+  - **Caneta** com suavização Catmull-Rom, espessura configurável e paleta de cores favoritas.
+  - **Borracha com 2 modos**: apagar traço inteiro ou apagar apenas a área sobreposta pelo pincel (preservando curvas suaves).
+  - **Formas Geométricas**: linha reta, retângulo, círculo e seta.
+  - **Texto por Teclado**: fontes do sistema, tamanho, cor, negrito, sublinhado, riscado e caixa de seleção com alças para mover e redimensionar (largura e altura) mesmo durante a edição.
+- **Seleção e Movimentação**: Seleção por retângulo, seleção por laço, `Ctrl+A`, ferramenta **Mover** e histórico completo de **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- **Atualizações Automáticas**: Verificação de novas versões no GitHub Releases com notificação integrada na aplicação.
+
+## Atalhos de Teclado
+
+| Atalho | Ação / Ferramenta |
+| :--- | :--- |
+| `C` | Caneta |
+| `B` | Borracha |
+| `T` | Texto |
+| `F` | Formas Geométricas |
+| `S` | Seleção por Retângulo |
+| `L` | Seleção por Laço |
+| `M` | Mover elementos selecionados |
+| `Ctrl+S` | Guardar caderno |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Desfazer / Refazer |
+| `Ctrl+A` / `Del` | Selecionar tudo na página / Apagar seleção |
+| `◀` / `▶` (Setas) | Página anterior / seguinte |
+
+---
 
 ## Arquitetura (Cargo Workspace)
 
-- `crates/core_model`: Entidades de domínio (`Notebook`, `Page`, `PageNumber` 1-indexed, camadas de página, estilos de capa e papel) e abstração de persistência (`NotebookStore`).
-- `crates/core_vm`: ViewModels (`LibraryViewModel`, `NotebookViewModel`), comandos, histórico Undo/Redo, estado de animação e `GhostingResolver`.
-- `crates/app_ui`: Camada de interface gráfica 100% Rust com `eframe` (`egui`).
+- [`crates/core_model`](crates/core_model): Entidades de domínio (`Notebook`, `Page`, `PageNumber` 1-indexed, `Stroke`, `TextBlock`, `PaperStyle`, `CoverStyle`) e camada de persistência (`NotebookStore`, `JsonFileNotebookStore`, `InMemoryNotebookStore`).
+- [`crates/core_vm`](crates/core_vm): ViewModels (`LibraryViewModel`, `NotebookViewModel`), comandos, histórico Undo/Redo, ferramentas, animações e `GhostingResolver`.
+- [`crates/app_ui`](crates/app_ui): Interface gráfica em `eframe` / `egui` organizada em módulos (`app`, `bookshelf_ui`, `cover_editor`, `notebook_view`, `ribbon_ui`, `book_renderer`, `fonts`, `textures`, `updater`).
 
-## Pré-requisitos (Windows)
+---
 
-- **Rust** (toolchain padrão `x86_64-pc-windows-msvc`)
-- **Visual Studio / Build Tools com C++ (MSVC)** instalado (necessário para o linker `link.exe`).
+## Pré-requisitos e Compilação
 
-> **Nota:** Não utilize a toolchain `x86_64-pc-windows-gnu` a menos que tenha o MinGW (`dlltool.exe`) configurado no `PATH`, pois a compilação de dependências nativas falhará com `dlltool.exe: program not found`.
+### Windows (MSVC)
 
-## Como Compilar, Testar e Inicializar
-
-### Opção 1: Pelo PowerShell ou CMD normal (carregando `vcvars64.bat`)
-
-**Inicializar a aplicação:**
-```powershell
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cargo run -p app_ui'
-```
-
-**Compilar todo o workspace:**
-```powershell
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cargo build --workspace'
-```
-
-**Correr todos os testes unitários e de integração:**
-```powershell
-cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cargo test --workspace'
-```
-
-### Opção 2: Pelo *Developer PowerShell for VS*
-
-Se abrir o terminal **Developer PowerShell for VS**, as variáveis do MSVC já estarão configuradas e pode executar diretamente:
+- **Rust** (toolchain `x86_64-pc-windows-msvc`)
+- **Visual Studio / Build Tools com C++ (MSVC)** instalado (necessário para `link.exe` e `rc.exe`).
 
 ```powershell
+# No Developer PowerShell for VS (ou após carregar vcvars64.bat):
 cargo test --workspace
 cargo build --workspace
 cargo run -p app_ui
 ```
+
+Se estiver num terminal PowerShell normal, carregue o ambiente MSVC antes:
+
+```powershell
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cargo test --workspace'
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" && cargo build --release -p app_ui'
+```
+
+### Linux (Ubuntu / Debian)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
+cargo test --workspace
+cargo run -p app_ui
+```
+
+---
+
+## CI/CD e Releases
+
+- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Executa `cargo test --workspace` em Windows e Ubuntu a cada `push` ou `pull_request`.
+- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Ao criar uma tag `v*` (ex.: `v0.1.0`), compila os binários de release para Windows e Linux e publica automaticamente no GitHub Releases.
+
+## Licença
+
+Distribuído sob a licença [MIT](LICENSE).
