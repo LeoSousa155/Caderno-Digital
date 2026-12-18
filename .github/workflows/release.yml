@@ -12,6 +12,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CADERNO_GITHUB_REPO: ${{ github.repository }}
+  CADERNO_APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
   build-windows:
@@ -25,10 +26,14 @@ jobs:
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             asset: CadernoDigital-windows-x86_64.exe
+            wix_arch: x64
+            msi_asset: CadernoDigital-windows-x86_64.msi
           - arch: arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             asset: CadernoDigital-windows-arm64.exe
+            wix_arch: arm64
+            msi_asset: CadernoDigital-windows-arm64.msi
 
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +59,47 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
+      - name: Determine installer version
+        id: version
+        shell: pwsh
+        run: |
+          $ver = ""
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $ver = $env:GITHUB_REF_NAME.TrimStart("v", "V")
+          }
+          if (-not $ver) {
+            $content = Get-Content Cargo.toml -Raw
+            if ($content -match '(?ms)\[workspace\.package\].*?version\s*=\s*"([^"]+)"') {
+              $ver = $Matches[1]
+            }
+          }
+          if (-not $ver) { $ver = "0.1.0" }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          $wixDir = Join-Path $env:RUNNER_TEMP "wix314"
+          if (-not (Test-Path (Join-Path $wixDir "candle.exe"))) {
+            $zip = Join-Path $env:RUNNER_TEMP "wix314.zip"
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $wixDir -Force
+          }
+          $exePath = (Resolve-Path "dist/${{ matrix.asset }}").Path
+          $iconPath = (Resolve-Path "crates/app_ui/assets/icon.ico").Path
+          $objDir = "dist/msi_obj"
+          New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+          & "$wixDir\candle.exe" -nologo -arch ${{ matrix.wix_arch }} "-dVersion=${{ steps.version.outputs.version }}" "-dExePath=$exePath" "-dIconPath=$iconPath" -out "$objDir/CadernoDigital.wixobj" "packaging/windows/CadernoDigital.wxs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$wixDir\light.exe" -nologo -ext WixUIExtension -cultures:en-us -out "dist/${{ matrix.msi_asset }}" "$objDir/CadernoDigital.wixobj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.msi_asset }}
+          path: dist/${{ matrix.msi_asset }}
+
   build-linux:
     name: Build Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -66,11 +112,15 @@ jobs:
             target: x86_64-unknown-linux-gnu
             asset: CadernoDigital-linux-x86_64.tar.gz
             bin_name: CadernoDigital-linux-x86_64
+            deb_arch: amd64
+            deb_asset: CadernoDigital-linux-x86_64.deb
           - arch: arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             asset: CadernoDigital-linux-arm64.tar.gz
             bin_name: CadernoDigital-linux-arm64
+            deb_arch: arm64
+            deb_asset: CadernoDigital-linux-arm64.deb
 
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +151,28 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
+      - name: Determine package version
+        id: version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(awk '/^\[workspace\.package\]/{found=1} found && /^version[[:space:]]*=/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml)"
+          fi
+          echo "version=${version:-0.1.0}" >> "$GITHUB_OUTPUT"
+
+      - name: Build DEB installer
+        run: |
+          chmod +x packaging/linux/build_deb.sh
+          bash packaging/linux/build_deb.sh "${{ steps.version.outputs.version }}" "${{ matrix.deb_arch }}" "dist/${{ matrix.bin_name }}" "dist/${{ matrix.deb_asset }}"
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.deb_asset }}
+          path: dist/${{ matrix.deb_asset }}
+
   build-macos:
     name: Build macOS (${{ matrix.arch }})
     runs-on: macos-latest
@@ -112,10 +184,12 @@ jobs:
             target: aarch64-apple-darwin
             asset: CadernoDigital-macos-arm64.tar.gz
             bin_name: CadernoDigital-macos-arm64
+            pkg_asset: CadernoDigital-macos-arm64.pkg
           - arch: x86_64
             target: x86_64-apple-darwin
             asset: CadernoDigital-macos-x86_64.tar.gz
             bin_name: CadernoDigital-macos-x86_64
+            pkg_asset: CadernoDigital-macos-x86_64.pkg
 
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +215,28 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
 
+      - name: Determine package version
+        id: version
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(awk '/^\[workspace\.package\]/{found=1} found && /^version[[:space:]]*=/{gsub(/"/, "", $3); print $3; exit}' Cargo.toml)"
+          fi
+          echo "version=${version:-0.1.0}" >> "$GITHUB_OUTPUT"
+
+      - name: Build PKG installer
+        run: |
+          chmod +x packaging/macos/build_pkg.sh
+          bash packaging/macos/build_pkg.sh "${{ steps.version.outputs.version }}" "dist/${{ matrix.bin_name }}" "dist/${{ matrix.pkg_asset }}"
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pkg_asset }}
+          path: dist/${{ matrix.pkg_asset }}
+
   publish-release:
     name: Publish GitHub Release
     needs: [ build-windows, build-linux, build-macos ]
@@ -158,7 +254,13 @@ jobs:
           files: |
             artifacts/CadernoDigital-windows-x86_64.exe/CadernoDigital-windows-x86_64.exe
             artifacts/CadernoDigital-windows-arm64.exe/CadernoDigital-windows-arm64.exe
+            artifacts/CadernoDigital-windows-x86_64.msi/CadernoDigital-windows-x86_64.msi
+            artifacts/CadernoDigital-windows-arm64.msi/CadernoDigital-windows-arm64.msi
             artifacts/CadernoDigital-linux-x86_64.tar.gz/CadernoDigital-linux-x86_64.tar.gz
             artifacts/CadernoDigital-linux-arm64.tar.gz/CadernoDigital-linux-arm64.tar.gz
+            artifacts/CadernoDigital-linux-x86_64.deb/CadernoDigital-linux-x86_64.deb
+            artifacts/CadernoDigital-linux-arm64.deb/CadernoDigital-linux-arm64.deb
             artifacts/CadernoDigital-macos-arm64.tar.gz/CadernoDigital-macos-arm64.tar.gz
             artifacts/CadernoDigital-macos-x86_64.tar.gz/CadernoDigital-macos-x86_64.tar.gz
+            artifacts/CadernoDigital-macos-arm64.pkg/CadernoDigital-macos-arm64.pkg
+            artifacts/CadernoDigital-macos-x86_64.pkg/CadernoDigital-macos-x86_64.pkg

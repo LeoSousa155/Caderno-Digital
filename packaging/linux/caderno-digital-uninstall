@@ -1,0 +1,17 @@
+#!/bin/sh
+# Easy uninstall helper installed by the Caderno Digital .deb package.
+set -eu
+
+PACKAGE="caderno-digital"
+
+if [ "$(id -u)" -eq 0 ]; then
+    apt-get remove -y "$PACKAGE" 2>/dev/null || dpkg -r "$PACKAGE"
+elif command -v pkexec >/dev/null 2>&1; then
+    pkexec sh -c "apt-get remove -y '$PACKAGE' 2>/dev/null || dpkg -r '$PACKAGE'"
+else
+    echo "Execute com privilégios de administrador:" >&2
+    echo "  sudo apt remove $PACKAGE" >&2
+    echo "ou:" >&2
+    echo "  sudo dpkg -r $PACKAGE" >&2
+    exit 1
+fi

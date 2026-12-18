@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Caderno Digital"
+    Language="1033"
+    Codepage="1252"
+    Version="$(var.Version)"
+    Manufacturer="Caderno Digital"
+    UpgradeCode="4F6B1D9C-02E7-4C84-9A3D-6E5B8C1A7F20">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perUser" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A versão mais recente do Caderno Digital já está instalada." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/LeoSousa155/Caderno-Digital" />
+    <Property Id="WIXUI_NOTEBOOKSDIR" Value="NOTEBOOKS_DIR" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="CadernoDigital">
+            <Component Id="MainExecutable" Guid="DEB6A147-2DA9-4D08-AFDE-4F3F71128B79">
+              <File
+                Id="CadernoDigitalExe"
+                Name="CadernoDigital.exe"
+                Source="$(var.ExePath)"
+                KeyPath="no">
+                <Shortcut
+                  Id="StartMenuShortcut"
+                  Directory="ApplicationProgramsFolder"
+                  Name="Caderno Digital"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico"
+                  Advertise="no" />
+              </File>
+              <Shortcut
+                Id="UninstallShortcut"
+                Directory="ApplicationProgramsFolder"
+                Name="Desinstalar Caderno Digital"
+                Target="[SystemFolder]msiexec.exe"
+                Arguments="/x [ProductCode]"
+                Icon="AppIcon.ico" />
+              <RegistryValue
+                Root="HKCU"
+                Key="Software\CadernoDigital"
+                Name="InstallDir"
+                Type="string"
+                Value="[INSTALLFOLDER]"
+                KeyPath="yes" />
+              <RemoveFolder Id="RemoveInstallFolder" On="uninstall" Directory="INSTALLFOLDER" />
+              <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" Directory="ProgramsFolder" />
+              <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" Directory="ApplicationProgramsFolder" />
+            </Component>
+          </Directory>
+        </Directory>
+        <Directory Id="CadernoDataFolder" Name="CadernoDigital">
+          <Directory Id="NOTEBOOKS_DIR" Name="Notebooks">
+            <Component Id="NotebooksLocation" Guid="686C6904-7E3C-4D22-A213-E06F2ECA0C1F">
+              <Environment
+                Id="NotebooksDirEnv"
+                Name="CADERNO_DIGITAL_NOTEBOOKS_DIR"
+                Value="[NOTEBOOKS_DIR]"
+                Part="all"
+                Action="set"
+                System="no"
+                Permanent="no" />
+              <RegistryValue
+                Root="HKCU"
+                Key="Software\CadernoDigital"
+                Name="NotebooksDir"
+                Type="string"
+                Value="[NOTEBOOKS_DIR]"
+                KeyPath="yes" />
+              <RemoveFolder Id="RemoveNotebooksDir" On="uninstall" Directory="NOTEBOOKS_DIR" />
+              <RemoveFolder Id="RemoveCadernoDataFolder" On="uninstall" Directory="CadernoDataFolder" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="Caderno Digital" />
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="Caderno Digital" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="NotebooksLocation" />
+    </Feature>
+
+    <UIRef Id="CadernoInstallUI" />
+  </Product>
+
+  <Fragment>
+    <UI Id="CadernoInstallUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="CancelDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="ExitDialog" />
+
+      <Dialog Id="NotebooksDirDlg" Width="370" Height="270" Title="Caderno Digital - Pasta dos Cadernos">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Seguinte &gt;" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&lt; Anterior" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancelar">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="30" Transparent="yes" NoPrefix="yes" Text="Escolha onde deseja guardar os seus cadernos digitais." />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Pasta dos Cadernos" />
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+
+        <Control Id="FolderLabel" Type="Text" X="20" Y="60" Width="320" Height="30" NoPrefix="yes" Text="Os cadernos serão guardados na pasta abaixo. Poderá alterar esta localização mais tarde nas Definições da aplicação." />
+        <Control Id="Folder" Type="PathEdit" X="20" Y="100" Width="320" Height="18" Property="WIXUI_NOTEBOOKSDIR" Indirect="yes" />
+        <Control Id="ChangeFolder" Type="PushButton" X="20" Y="120" Width="90" Height="17" Text="Alterar pasta..." />
+      </Dialog>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="NotebooksDirDlg">NOT Installed</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed AND PATCH</Publish>
+
+      <Publish Dialog="NotebooksDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">1</Publish>
+      <Publish Dialog="NotebooksDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_NOTEBOOKSDIR]" Order="1">1</Publish>
+      <Publish Dialog="NotebooksDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2">1</Publish>
+      <Publish Dialog="NotebooksDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_NOTEBOOKSDIR]" Order="1">1</Publish>
+      <Publish Dialog="NotebooksDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="NotebooksDirDlg" Order="1">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">Installed AND PATCH</Publish>
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+
+      <Property Id="ARPNOMODIFY" Value="1" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

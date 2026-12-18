@@ -4,6 +4,8 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use core_model::AppConfig;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub latest_version: String,
@@ -158,8 +160,23 @@ fn old_exe_path(exe: &std::path::Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Substitui o executável atual pelo binário transferido e reinicia a aplicação.
-pub fn apply_update_and_restart(staged_exe: &std::path::Path) -> Result<(), String> {
+/// Versão efetiva instalada (máximo entre a versão compilada e a última atualização aplicada).
+pub fn current_app_version() -> String {
+    let compiled = option_env!("CADERNO_APP_VERSION")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let cfg = AppConfig::load();
+    if let Some(installed) = cfg.installed_version {
+        if is_newer_version(compiled, &installed) {
+            return installed;
+        }
+    }
+    compiled.trim_start_matches(['v', 'V']).to_string()
+}
+
+/// Substitui o executável atual pelo binário transferido, regista a versão e reinicia a aplicação.
+pub fn apply_update_and_restart(staged_exe: &std::path::Path, new_version: &str) -> Result<(), String> {
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let old_exe = old_exe_path(&current_exe);
     if old_exe.exists() {
@@ -178,6 +195,10 @@ pub fn apply_update_and_restart(staged_exe: &std::path::Path) -> Result<(), Stri
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755));
     }
+
+    let mut cfg = AppConfig::load();
+    cfg.installed_version = Some(new_version.trim().trim_start_matches(['v', 'V']).to_string());
+    let _ = cfg.save();
 
     Command::new(&current_exe)
         .spawn()
@@ -288,8 +309,8 @@ fn fetch_latest_release(repo: &str) -> Result<Option<UpdateInfo>, String> {
     let notes = extract_json_string(&body, "body").unwrap_or_default();
     let download_url = extract_asset_download_url(&body, platform_asset_name());
 
-    let current = env!("CARGO_PKG_VERSION");
-    if is_newer_version(current, &tag) {
+    let current = current_app_version();
+    if is_newer_version(&current, &tag) {
         Ok(Some(UpdateInfo {
             latest_version: tag,
             release_url: html_url,

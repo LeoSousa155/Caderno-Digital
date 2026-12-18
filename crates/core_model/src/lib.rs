@@ -7,5 +7,5 @@ pub use page::{
     ColorRgba, Page, PageLayers, PageNumber, Stroke, StrokeId, StrokePoint, TextBlock, TextBlockId,
 };
 pub use persistence::{
-    InMemoryNotebookStore, JsonFileNotebookStore, ModelError, NotebookStore,
+    AppConfig, InMemoryNotebookStore, JsonFileNotebookStore, ModelError, NotebookStore,
 };

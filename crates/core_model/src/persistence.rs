@@ -2,7 +2,54 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
 use crate::notebook::{Notebook, NotebookId};
+
+/// Configuração persistente da aplicação (pasta dos cadernos e versão instalada).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub notebooks_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub installed_version: Option<String>,
+}
+
+impl AppConfig {
+    pub fn config_file_path() -> PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            PathBuf::from(appdata).join("CadernoDigital").join("config.json")
+        } else if let Ok(home) = std::env::var("HOME") {
+            PathBuf::from(home)
+                .join(".config")
+                .join("CadernoDigital")
+                .join("config.json")
+        } else {
+            PathBuf::from(".caderno_digital_config.json")
+        }
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_file_path();
+        if let Ok(data) = fs::read_to_string(path) {
+            if let Ok(cfg) = serde_json::from_str::<Self>(&data) {
+                return cfg;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), ModelError> {
+        let path = Self::config_file_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+        fs::write(path, json).map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {
@@ -94,6 +141,23 @@ pub struct JsonFileNotebookStore {
     dir: PathBuf,
 }
 
+fn resolve_data_dir(
+    config_dir: Option<PathBuf>,
+    env_dir: Option<String>,
+    default_dir: PathBuf,
+) -> PathBuf {
+    if let Some(dir) = config_dir.filter(|p| !p.as_os_str().is_empty()) {
+        return dir;
+    }
+    if let Some(dir) = env_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(dir);
+    }
+    default_dir
+}
+
 impl JsonFileNotebookStore {
     pub fn new(dir: impl AsRef<Path>) -> Result<Self, ModelError> {
         let dir = dir.as_ref().to_path_buf();
@@ -105,9 +169,26 @@ impl JsonFileNotebookStore {
     pub fn default_data_dir() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
             PathBuf::from(appdata).join("CadernoDigital").join("notebooks")
+        } else if let Ok(home) = std::env::var("HOME") {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("CadernoDigital")
+                .join("notebooks")
         } else {
             PathBuf::from(".caderno_digital_data")
         }
+    }
+
+    /// Variável de ambiente definida pelo instalador MSI com a pasta escolhida pelo utilizador.
+    pub const NOTEBOOKS_DIR_ENV: &'static str = "CADERNO_DIGITAL_NOTEBOOKS_DIR";
+
+    /// Diretório configurado pelo utilizador em `config.json`, pela variável de ambiente
+    /// definida pelo instalador, ou o padrão da plataforma.
+    pub fn configured_data_dir() -> PathBuf {
+        let cfg = AppConfig::load();
+        let env_dir = std::env::var(Self::NOTEBOOKS_DIR_ENV).ok();
+        resolve_data_dir(cfg.notebooks_dir, env_dir, Self::default_data_dir())
     }
 
     fn notebook_path(&self, id: &NotebookId) -> PathBuf {
@@ -206,6 +287,21 @@ mod tests {
         store.delete(&id).unwrap();
         assert!(store.load_all().unwrap().is_empty());
         assert_eq!(store.delete(&id), Err(ModelError::NotFound(id)));
+    }
+
+    #[test]
+    fn configured_data_dir_prefers_config_then_env_then_default() {
+        let default = PathBuf::from("C:/default");
+        assert_eq!(
+            resolve_data_dir(Some(PathBuf::from("C:/config")), Some("C:/env".into()), default.clone()),
+            PathBuf::from("C:/config")
+        );
+        assert_eq!(
+            resolve_data_dir(None, Some("C:/env".into()), default.clone()),
+            PathBuf::from("C:/env")
+        );
+        assert_eq!(resolve_data_dir(None, Some("   ".into()), default.clone()), default);
+        assert_eq!(resolve_data_dir(Some(PathBuf::new()), None, default.clone()), default);
     }
 
     #[test]

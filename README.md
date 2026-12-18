@@ -23,7 +23,8 @@
   - **Formas Geométricas**: linha reta, retângulo, círculo e seta.
   - **Texto por Teclado**: fontes do sistema, tamanho, cor, negrito, sublinhado, riscado e caixa de seleção com alças para mover e redimensionar (largura e altura) mesmo durante a edição.
 - **Seleção e Movimentação**: Seleção por retângulo, seleção por laço, `Ctrl+A`, ferramenta **Mover** e histórico completo de **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
-- **Atualizações Automáticas**: Verificação de novas versões no GitHub Releases com notificação integrada na aplicação.
+- **Atualizações Automáticas**: Verificação de novas versões no GitHub Releases com notificação integrada na aplicação e registo persistente da versão instalada.
+- **Instalador Windows (MSI)**: Instalação por utilizador com atalho no menu Iniciar e escolha da pasta onde guardar os cadernos durante a instalação (configurável também nas Definições da aplicação).
 
 ## Atalhos de Teclado
 
@@ -83,10 +84,22 @@ cargo run -p app_ui
 
 ---
 
+## Instalação e Desinstalação
+
+Os instaladores são gerados automaticamente pelo workflow de release:
+
+- **Windows (`.msi`)**: instalação por utilizador em `%LOCALAPPDATA%\Programs\CadernoDigital`, com escolha da pasta dos cadernos durante a instalação. Para desinstalar, usar **Definições > Aplicações > Caderno Digital** ou o atalho **Desinstalar Caderno Digital** no menu Iniciar.
+- **Linux Debian/Ubuntu (`.deb`)**: instalar com `sudo apt install ./CadernoDigital-linux-x86_64.deb`. Para desinstalar, usar `sudo apt remove caderno-digital`, o gestor de aplicações da distribuição, ou o comando `caderno-digital-uninstall`.
+- **macOS (`.pkg`)**: instala `Caderno Digital.app` em `/Applications`. Para desinstalar, arrastar a aplicação para o Lixo ou executar `/Applications/Desinstalar Caderno Digital.command` (permite escolher se os cadernos e configurações também são removidos).
+
+Os ficheiros-fonte dos instaladores estão organizados em [`packaging/`](packaging/) (`windows/CadernoDigital.wxs`, `linux/build_deb.sh`, `macos/build_pkg.sh`) e as builds são geradas no GitHub Actions.
+
+---
+
 ## CI/CD e Releases
 
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Executa `cargo test --workspace` em Windows e Ubuntu a cada `push` ou `pull_request`.
-- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Ao criar uma tag `v*` (ex.: `v0.1.0`), compila os binários de release para Windows e Linux e publica automaticamente no GitHub Releases.
+- **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Ao criar uma tag `v*` (ex.: `v0.1.0`), compila os binários de release, gera instaladores `.msi` (Windows, WiX Toolset), `.deb` (Linux, `dpkg-deb`) e `.pkg` (macOS, `pkgbuild`) e publica automaticamente no GitHub Releases.
 
 ## Licença
 

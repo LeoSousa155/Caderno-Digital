@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Caderno Digital
+Comment=Digital notebooks with a realistic physical notebook feel
+Exec=caderno-digital
+Icon=caderno-digital
+Terminal=false
+Categories=Office;Graphics;
+StartupWMClass=caderno-digital

@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use core_model::{
-    ColorRgba, CoverStyle, InMemoryNotebookStore, JsonFileNotebookStore, NotebookStore, PageNumber,
-    PaperPattern, PaperStyle, StrokePoint,
+    AppConfig, ColorRgba, CoverStyle, InMemoryNotebookStore, JsonFileNotebookStore, NotebookStore,
+    PageNumber, PaperPattern, PaperStyle, StrokePoint,
 };
 use core_vm::{
     EraserMode, LibraryCommand, LibraryViewModel, NotebookCommand, NotebookViewModel, ShapeKind,
@@ -23,7 +23,9 @@ use crate::fonts::register_system_fonts;
 use crate::notebook_view::{draw_notebook_view, NotebookViewContext};
 use crate::ribbon_ui::{build_text_tool, RibbonState, RibbonTab};
 use crate::textures::generate_paper_texture_image;
-use crate::updater::{apply_update_and_restart, open_url_in_browser, UpdateChecker, UpdateStatus};
+use crate::updater::{
+    apply_update_and_restart, current_app_version, open_url_in_browser, UpdateChecker, UpdateStatus,
+};
 
 pub struct CadernoApp {
     pub library: LibraryViewModel,
@@ -54,13 +56,38 @@ pub struct CadernoApp {
     paper_texture_cache: Option<((u8, u8, u8, u8), egui::TextureHandle)>,
     book_open_animation_enabled: bool,
     opening_origin_rect: Option<egui::Rect>,
+    settings_error: Option<String>,
     updater: UpdateChecker,
 }
 
 impl CadernoApp {
+    fn seed_initial_notebooks(library: &mut LibraryViewModel) {
+        if !library.summaries().is_empty() {
+            return;
+        }
+        let _ = library.dispatch(LibraryCommand::CreateNotebook {
+            title: "Caderno de Notas".into(),
+            group: None,
+            cover: CoverStyle::SolidColor {
+                color: ColorRgba::rgb(46, 86, 122),
+            },
+            paper_pattern: PaperPattern::Ruled,
+            paper_age: 0.45,
+        });
+        let _ = library.dispatch(LibraryCommand::CreateNotebook {
+            title: "Diário de Projetos".into(),
+            group: Some("Rascunhos".into()),
+            cover: CoverStyle::SolidColor {
+                color: ColorRgba::rgb(138, 68, 52),
+            },
+            paper_pattern: PaperPattern::DotGrid,
+            paper_age: 0.65,
+        });
+    }
+
     pub fn new(ctx: &egui::Context) -> Self {
         let store: Arc<dyn NotebookStore> =
-            match JsonFileNotebookStore::new(JsonFileNotebookStore::default_data_dir()) {
+            match JsonFileNotebookStore::new(JsonFileNotebookStore::configured_data_dir()) {
                 Ok(disk) => Arc::new(disk),
                 Err(_) => Arc::new(InMemoryNotebookStore::default()),
             };
@@ -75,26 +102,7 @@ impl CadernoApp {
             .unwrap_or_else(|| "Padrão (Proporcional)".to_string());
 
         let mut library = LibraryViewModel::new(store).expect("store initialization");
-        if library.summaries().is_empty() {
-            let _ = library.dispatch(LibraryCommand::CreateNotebook {
-                title: "Caderno de Notas".into(),
-                group: None,
-                cover: CoverStyle::SolidColor {
-                    color: ColorRgba::rgb(46, 86, 122),
-                },
-                paper_pattern: PaperPattern::Ruled,
-                paper_age: 0.45,
-            });
-            let _ = library.dispatch(LibraryCommand::CreateNotebook {
-                title: "Diário de Projetos".into(),
-                group: Some("Rascunhos".into()),
-                cover: CoverStyle::SolidColor {
-                    color: ColorRgba::rgb(138, 68, 52),
-                },
-                paper_pattern: PaperPattern::DotGrid,
-                paper_age: 0.65,
-            });
-        }
+        Self::seed_initial_notebooks(&mut library);
 
         Self {
             library,
@@ -125,7 +133,31 @@ impl CadernoApp {
             paper_texture_cache: None,
             book_open_animation_enabled: true,
             opening_origin_rect: None,
+            settings_error: None,
             updater: UpdateChecker::new(),
+        }
+    }
+
+    fn reload_library_from_config(&mut self) {
+        self.active_notebook = None;
+        self.inline_edit = None;
+        let dir = JsonFileNotebookStore::configured_data_dir();
+        let store: Arc<dyn NotebookStore> = match JsonFileNotebookStore::new(dir) {
+            Ok(disk) => Arc::new(disk),
+            Err(err) => {
+                self.settings_error = Some(format!("Não foi possível abrir a pasta: {err:?}"));
+                return;
+            }
+        };
+        match LibraryViewModel::new(store) {
+            Ok(mut library) => {
+                Self::seed_initial_notebooks(&mut library);
+                self.library = library;
+                self.settings_error = None;
+            }
+            Err(err) => {
+                self.settings_error = Some(format!("Não foi possível carregar os cadernos: {err:?}"));
+            }
         }
     }
 
@@ -325,11 +357,37 @@ impl CadernoApp {
                         "Animar abrir/fechar caderno",
                     );
                     ui.separator();
+                    let current_dir = JsonFileNotebookStore::configured_data_dir();
+                    ui.label(format!("Pasta dos cadernos: {}", current_dir.display()));
+                    if ui.button("📁 Alterar pasta dos cadernos...").clicked() {
+                        if let Some(folder) = rfd::FileDialog::new()
+                            .set_title("Escolher pasta dos cadernos")
+                            .set_directory(&current_dir)
+                            .pick_folder()
+                        {
+                            let mut cfg = AppConfig::load();
+                            cfg.notebooks_dir = Some(folder);
+                            match cfg.save() {
+                                Ok(()) => {
+                                    self.reload_library_from_config();
+                                    ui.close_menu();
+                                }
+                                Err(err) => {
+                                    self.settings_error =
+                                        Some(format!("Falha ao guardar configuração: {err:?}"));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(err) = &self.settings_error {
+                        ui.colored_label(egui::Color32::from_rgb(235, 120, 120), err);
+                    }
+                    ui.separator();
                     if ui.button("🔄 Procurar atualizações").clicked() {
                         self.updater.start_check();
                         ui.close_menu();
                     }
-                    ui.weak(format!("Versão atual: v{}", env!("CARGO_PKG_VERSION")));
+                    ui.weak(format!("Versão atual: v{}", current_app_version()));
                 });
             });
         });
@@ -359,13 +417,15 @@ impl CadernoApp {
                             egui::RichText::new(format!(
                                 "🚀 Nova atualização {} pronta a aplicar (atual: v{})",
                                 info.latest_version,
-                                env!("CARGO_PKG_VERSION")
+                                current_app_version()
                             ))
                             .strong()
                             .color(egui::Color32::from_rgb(160, 235, 175)),
                         );
                         if ui.button("Reiniciar e Atualizar").clicked() {
-                            if let Err(err) = apply_update_and_restart(&staged_exe) {
+                            if let Err(err) =
+                                apply_update_and_restart(&staged_exe, &info.latest_version)
+                            {
                                 self.updater.status = UpdateStatus::Error(err);
                             }
                         }
@@ -382,7 +442,7 @@ impl CadernoApp {
                             egui::RichText::new(format!(
                                 "🚀 Nova atualização disponível: {} (atual: v{})",
                                 info.latest_version,
-                                env!("CARGO_PKG_VERSION")
+                                current_app_version()
                             ))
                             .strong()
                             .color(egui::Color32::from_rgb(245, 214, 148)),
