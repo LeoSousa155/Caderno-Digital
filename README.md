@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="icon.webp" alt="Caderno Digital" width="128" height="128" />
+  <img src="images/icon.webp" alt="Caderno Digital" width="128" height="128" />
   <h1>Caderno Digital</h1>
   <p>
-    Aplicação desktop multiplataforma <strong>100% em Rust</strong> para cadernos digitais com estética de caderno físico, arquitetura <strong>MVVM</strong> e suporte a escrita mista (caneta, formas, texto e mesa digitalizadora).
+    Organiza os teus cadernos, apontamentos e ideias num só lugar, com a liberdade de escrever e desenhar à mão ou com o teclado, como num caderno físico.
   </p>
 
   [![CI](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml)
@@ -11,6 +11,12 @@
 </div>
 
 ---
+
+## Aspeto da Aplicação
+
+![Estante de cadernos com capas personalizadas e grupos](images/estante.png)
+
+![Caderno aberto em vista dupla com ferramentas de escrita e desenho](images/caderno.png)
 
 ## Funcionalidades
 
@@ -45,6 +51,8 @@
 ---
 
 ## Arquitetura (Cargo Workspace)
+
+Aplicação desktop multiplataforma escrita **100% em Rust**, com arquitetura **MVVM** e separação entre modelo, ViewModels e interface:
 
 - [`crates/core_model`](crates/core_model): Entidades de domínio (`Notebook`, `Page`, `PageNumber` 1-indexed, `Stroke`, `TextBlock`, `PaperStyle`, `CoverStyle`) e camada de persistência (`NotebookStore`, `JsonFileNotebookStore`, `InMemoryNotebookStore`).
 - [`crates/core_vm`](crates/core_vm): ViewModels (`LibraryViewModel`, `NotebookViewModel`), comandos, histórico Undo/Redo, ferramentas, animações e `GhostingResolver`.
