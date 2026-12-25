@@ -1,13 +1,19 @@
+use std::collections::HashMap;
+
 use core_model::{
-    ColorRgba, Page, PageNumber, PaperPattern, PaperStyle, StrokePoint, TextBlock, TextBlockId,
+    ColorRgba, ImageId, Page, PageNumber, PaperPattern, PaperStyle, Stroke, StrokePoint, TableId,
+    TextBlock, TextBlockId,
 };
 use core_vm::{
-    generate_shape_points, smooth_stroke_points, BookAnimationState, EraserMode, GhostingResolver,
-    NotebookCommand, NotebookViewModel, PageTurnDirection, ShapeKind, ToolKind,
+    BookAnimationState, EraserMode, GhostingResolver, NotebookCommand, NotebookViewModel,
+    PageTurnDirection, ShapeKind, ToolKind, generate_shape_points, is_arrow_stroke,
+    smooth_stroke_points,
 };
 use eframe::egui;
 
 use crate::fonts::font_id_for;
+use crate::i18n::Strings;
+use crate::updater::open_url_in_browser;
 
 pub fn to_egui_color(c: ColorRgba) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -30,8 +36,196 @@ pub enum ActiveSelectionDrag {
 pub struct ActiveShapeDrag {
     pub page: PageNumber,
     pub kind: ShapeKind,
+    pub filled: bool,
     pub start: (f32, f32),
     pub current: (f32, f32),
+}
+
+/// Estado transitório de desenho de tabela automática.
+pub struct ActiveTableDrag {
+    pub page: PageNumber,
+    pub rows: usize,
+    pub cols: usize,
+    pub color: ColorRgba,
+    pub stroke_width: f32,
+    pub start: (f32, f32),
+    pub current: (f32, f32),
+}
+
+/// Estado transitório de redimensionamento de divisória de tabela.
+pub struct ActiveTableDividerDrag {
+    pub page: PageNumber,
+    pub id: TableId,
+    pub is_col: bool,
+    pub index: usize,
+    pub last_pointer: f32,
+}
+
+/// Estado transitório de redimensionamento de imagem na página.
+pub struct ActiveImageResize {
+    pub page: PageNumber,
+    pub id: ImageId,
+    pub start_pointer: (f32, f32),
+    pub orig_x: f32,
+    pub orig_y: f32,
+    pub orig_w: f32,
+    pub orig_h: f32,
+    pub current_w: f32,
+    pub current_h: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformHandle {
+    Move,
+    ScaleNW,
+    ScaleNE,
+    ScaleSW,
+    ScaleSE,
+    Rotate,
+}
+
+/// Estado transitório da operação Transformar (`Ctrl + T`).
+#[derive(Debug, Clone)]
+pub struct ActiveTransformState {
+    pub page: PageNumber,
+    pub center: (f32, f32),
+    pub half_size: (f32, f32),
+    pub dx: f32,
+    pub dy: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub angle_rad: f32,
+    pub dragging: Option<TransformHandle>,
+    pub drag_start_pointer: (f32, f32),
+    pub drag_orig_dx: f32,
+    pub drag_orig_dy: f32,
+    pub drag_orig_sx: f32,
+    pub drag_orig_sy: f32,
+    pub drag_orig_angle: f32,
+}
+
+impl ActiveTransformState {
+    pub fn from_selection(vm: &NotebookViewModel, page: PageNumber) -> Option<Self> {
+        let sel = vm.selection();
+        if sel.page != Some(page)
+            || (sel.strokes.is_empty() && sel.texts.is_empty() && sel.images.is_empty())
+        {
+            return None;
+        }
+        let p = vm.notebook().page(page)?;
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        let mut found = false;
+        for s in &p.layers.strokes {
+            if sel.strokes.contains(&s.id) {
+                for pt in &s.points {
+                    min_x = min_x.min(pt.x);
+                    min_y = min_y.min(pt.y);
+                    max_x = max_x.max(pt.x);
+                    max_y = max_y.max(pt.y);
+                    found = true;
+                }
+            }
+        }
+        for t in &p.layers.text_blocks {
+            if sel.texts.contains(&t.id) {
+                min_x = min_x.min(t.x);
+                min_y = min_y.min(t.y);
+                max_x = max_x.max(t.x + t.width);
+                max_y = max_y.max(t.y + t.height.unwrap_or(t.font_size * 1.6));
+                found = true;
+            }
+        }
+        for img in &p.layers.images {
+            if sel.images.contains(&img.id) {
+                min_x = min_x.min(img.x);
+                min_y = min_y.min(img.y);
+                max_x = max_x.max(img.x + img.width);
+                max_y = max_y.max(img.y + img.height);
+                found = true;
+            }
+        }
+        if !found {
+            return None;
+        }
+        let cx = (min_x + max_x) * 0.5;
+        let cy = (min_y + max_y) * 0.5;
+        let hw = ((max_x - min_x) * 0.5).max(16.0) + 6.0;
+        let hh = ((max_y - min_y) * 0.5).max(16.0) + 6.0;
+        Some(Self {
+            page,
+            center: (cx, cy),
+            half_size: (hw, hh),
+            dx: 0.0,
+            dy: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+            dragging: None,
+            drag_start_pointer: (0.0, 0.0),
+            drag_orig_dx: 0.0,
+            drag_orig_dy: 0.0,
+            drag_orig_sx: 1.0,
+            drag_orig_sy: 1.0,
+            drag_orig_angle: 0.0,
+        })
+    }
+}
+
+/// Ações pedidas pelo menu de contexto (botão direito) numa página.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageContextAction {
+    None,
+    InsertImageFile(PageNumber),
+    PasteImageClipboard(PageNumber),
+    StartTransform(PageNumber),
+}
+
+/// Divide texto em segmentos `(trecho, eh_url)` para destacar e abrir links externos.
+pub fn split_text_with_urls(text: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let next_http = rest.find("http://");
+        let next_https = rest.find("https://");
+        let next_www = rest.find("www.");
+        let found = [next_http, next_https, next_www]
+            .into_iter()
+            .flatten()
+            .min();
+        match found {
+            Some(rel) => {
+                if rel > 0 {
+                    out.push((&rest[..rel], false));
+                }
+                let url_start = &rest[rel..];
+                let url_len = url_start
+                    .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
+                    .unwrap_or(url_start.len());
+                let url = &url_start[..url_len];
+                if !url.is_empty() {
+                    out.push((url, true));
+                }
+                pos += rel + url_len;
+            }
+            None => {
+                out.push((rest, false));
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn normalize_external_url(url: &str) -> String {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    }
 }
 
 /// Estado transitório de arrasto da ferramenta Mover.
@@ -73,7 +267,7 @@ pub struct InlineTextEdit {
     pub just_opened: bool,
 }
 
-/// Constrói um `LayoutJob` com formatação completa por linha (sublinhado, riscado, fonte e cor).
+/// Constrói um `LayoutJob` com formatação completa por linha (sublinhado, riscado, fonte, cor e links).
 fn build_text_layout_job(
     text: &str,
     font_id: egui::FontId,
@@ -84,22 +278,37 @@ fn build_text_layout_job(
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap_width.max(60.0);
-    let format = egui::TextFormat {
-        font_id,
-        color,
-        underline: if underline {
-            egui::Stroke::new(1.2, color)
-        } else {
-            egui::Stroke::NONE
-        },
-        strikethrough: if strikethrough {
-            egui::Stroke::new(1.2, color)
-        } else {
-            egui::Stroke::NONE
-        },
-        ..Default::default()
-    };
-    job.append(text, 0.0, format);
+    let link_color = egui::Color32::from_rgb(48, 118, 224);
+    for (segment, is_url) in split_text_with_urls(text) {
+        let seg_color = if is_url { link_color } else { color };
+        let format = egui::TextFormat {
+            font_id: font_id.clone(),
+            color: seg_color,
+            underline: if underline || is_url {
+                egui::Stroke::new(1.2, seg_color)
+            } else {
+                egui::Stroke::NONE
+            },
+            strikethrough: if strikethrough {
+                egui::Stroke::new(1.2, color)
+            } else {
+                egui::Stroke::NONE
+            },
+            ..Default::default()
+        };
+        job.append(segment, 0.0, format);
+    }
+    if text.is_empty() {
+        job.append(
+            "",
+            0.0,
+            egui::TextFormat {
+                font_id,
+                color,
+                ..Default::default()
+            },
+        );
+    }
     job
 }
 
@@ -143,9 +352,14 @@ pub fn draw_book_backdrop_and_stack(
     spread_rect: egui::Rect,
     cover_color: ColorRgba,
     paper: &PaperStyle,
+    dark_mode: bool,
 ) {
-    let base = to_egui_color(paper.effective_base_color());
-    let edge_border = egui::Color32::from_rgb(168, 156, 138);
+    let base = to_egui_color(paper.effective_base_color_for_theme(dark_mode));
+    let edge_border = if dark_mode {
+        egui::Color32::from_rgb(76, 72, 68)
+    } else {
+        egui::Color32::from_rgb(168, 156, 138)
+    };
 
     let drop_shadow = spread_rect
         .expand2(egui::vec2(14.0, 12.0))
@@ -209,6 +423,7 @@ pub fn draw_page_turn_overlay(
     spread_rect: egui::Rect,
     paper: &PaperStyle,
     animation: BookAnimationState,
+    dark_mode: bool,
 ) {
     let BookAnimationState::TurningPage {
         direction,
@@ -250,7 +465,7 @@ pub fn draw_page_turn_overlay(
         egui::Color32::from_black_alpha(shadow_alpha),
     );
 
-    let base = to_egui_color(paper.effective_base_color());
+    let base = to_egui_color(paper.effective_base_color_for_theme(dark_mode));
     let shade = (1.0 - 0.12 * sin_a).clamp(0.8, 1.0);
     let leaf_col = egui::Color32::from_rgb(
         (base.r() as f32 * shade) as u8,
@@ -266,8 +481,13 @@ pub fn draw_page_turn_overlay(
     );
 }
 
-fn draw_paper_pattern(painter: &egui::Painter, rect: egui::Rect, paper: &PaperStyle) {
-    let line_col = to_egui_color(paper.line_color);
+fn draw_paper_pattern(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    paper: &PaperStyle,
+    dark_mode: bool,
+) {
+    let line_col = to_egui_color(paper.effective_line_color_for_theme(dark_mode));
     let spacing = paper.line_spacing.max(12.0);
     let pad_x = 14.0;
     let pad_top = spacing + 8.0;
@@ -429,22 +649,143 @@ fn draw_paper_pattern(painter: &egui::Painter, rect: egui::Rect, paper: &PaperSt
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_single_stroke(
+    painter: &egui::Painter,
+    stroke: &Stroke,
+    rect: egui::Rect,
+    dx: f32,
+    dy: f32,
+    transform: Option<&ActiveTransformState>,
+    is_selected: bool,
+) {
+    let tx_pt = |px: f32, py: f32| -> (f32, f32) {
+        if let Some(tr) = transform.filter(|_| is_selected) {
+            let rx = (px - tr.center.0) * tr.scale_x;
+            let ry = (py - tr.center.1) * tr.scale_y;
+            let cos_a = tr.angle_rad.cos();
+            let sin_a = tr.angle_rad.sin();
+            (
+                tr.center.0 + rx * cos_a - ry * sin_a + tr.dx,
+                tr.center.1 + rx * sin_a + ry * cos_a + tr.dy,
+            )
+        } else {
+            (px + dx, py + dy)
+        }
+    };
+
+    let color = if stroke.is_highlighter {
+        egui::Color32::from_rgba_unmultiplied(
+            stroke.color.r,
+            stroke.color.g,
+            stroke.color.b,
+            stroke.color.a.min(110),
+        )
+    } else {
+        to_egui_color(stroke.color)
+    };
+
+    // Seta simétrica: desenha haste e duas abas separadas a partir da ponta,
+    // evitando a assimetria causada pelo miter/join duplicado numa polilinha única.
+    if is_arrow_stroke(stroke) {
+        let p0 = tx_pt(stroke.points[0].x, stroke.points[0].y);
+        let p1 = tx_pt(stroke.points[1].x, stroke.points[1].y);
+        let p2 = tx_pt(stroke.points[2].x, stroke.points[2].y);
+        let p4 = tx_pt(stroke.points[4].x, stroke.points[4].y);
+        let s0 = egui::pos2(rect.left() + p0.0, rect.top() + p0.1);
+        let tip = egui::pos2(rect.left() + p1.0, rect.top() + p1.1);
+        let w1 = egui::pos2(rect.left() + p2.0, rect.top() + p2.1);
+        let w2 = egui::pos2(rect.left() + p4.0, rect.top() + p4.1);
+        let st = egui::Stroke::new(stroke.width, color);
+        painter.line_segment([s0, tip], st);
+        painter.line_segment([tip, w1], st);
+        painter.line_segment([tip, w2], st);
+        painter.circle_filled(tip, (stroke.width * 0.5).max(0.8), color);
+        return;
+    }
+
+    let pts: Vec<egui::Pos2> = if stroke.smooth {
+        smooth_stroke_points(&stroke.points, 5)
+    } else {
+        stroke.points.iter().map(|p| (p.x, p.y)).collect()
+    }
+    .into_iter()
+    .map(|(px, py)| {
+        let (nx, ny) = tx_pt(px, py);
+        egui::pos2(rect.left() + nx, rect.top() + ny)
+    })
+    .collect();
+
+    if stroke.filled && pts.len() >= 3 {
+        let mut poly = pts.clone();
+        if poly.first() == poly.last() {
+            poly.pop();
+        }
+        if poly.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(
+                poly,
+                color,
+                egui::Stroke::new(stroke.width.max(1.0), color),
+            ));
+        }
+    } else if pts.len() == 1 {
+        painter.circle_filled(pts[0], (stroke.width * 0.5).max(1.0), color);
+    } else if pts.len() >= 2 {
+        painter.add(egui::Shape::line(
+            pts.clone(),
+            egui::Stroke::new(stroke.width, color),
+        ));
+    }
+
+    if is_selected && transform.is_none() && !pts.is_empty() {
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for p in &pts {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+        let bb = egui::Rect::from_min_max(
+            egui::pos2(min_x - 4.0, min_y - 4.0),
+            egui::pos2(max_x + 4.0, max_y + 4.0),
+        );
+        painter.rect_stroke(
+            bb,
+            3.0,
+            egui::Stroke::new(1.2, egui::Color32::from_rgb(56, 132, 244)),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_page_in_rect(
     ui: &mut egui::Ui,
     vm: &mut NotebookViewModel,
     active_stroke: &mut Option<(PageNumber, Vec<StrokePoint>)>,
     active_shape: &mut Option<ActiveShapeDrag>,
+    active_table: &mut Option<ActiveTableDrag>,
+    active_table_divider: &mut Option<ActiveTableDividerDrag>,
+    active_image_resize: &mut Option<ActiveImageResize>,
+    active_transform: &mut Option<ActiveTransformState>,
     active_sel_drag: &mut Option<ActiveSelectionDrag>,
     active_move_drag: &mut Option<ActiveMoveDrag>,
     active_text_transform: &mut Option<ActiveTextTransform>,
     inline_edit: &mut Option<InlineTextEdit>,
     last_focused_page: &mut Option<PageNumber>,
     paper_texture: Option<&egui::TextureHandle>,
+    image_textures: &mut HashMap<ImageId, egui::TextureHandle>,
     page: Page,
     paper: &PaperStyle,
     rect: egui::Rect,
     is_left: bool,
-) {
+    single_page: bool,
+    dark_mode: bool,
+    strings: Strings,
+) -> PageContextAction {
+    let mut ctx_action = PageContextAction::None;
     let response = ui.interact(
         rect,
         ui.id().with(("page", page.number.get())),
@@ -452,7 +793,9 @@ pub fn draw_page_in_rect(
     );
     let painter = ui.painter_at(rect);
 
-    let rounding = if is_left {
+    let rounding = if single_page {
+        egui::CornerRadius::same(10)
+    } else if is_left {
         egui::CornerRadius {
             nw: 10,
             sw: 10,
@@ -469,7 +812,11 @@ pub fn draw_page_in_rect(
     };
 
     // 1. Fundo/textura procedural de fibras + pauta
-    painter.rect_filled(rect, rounding, to_egui_color(paper.effective_base_color()));
+    painter.rect_filled(
+        rect,
+        rounding,
+        to_egui_color(paper.effective_base_color_for_theme(dark_mode)),
+    );
     if let Some(tex) = paper_texture {
         let uv = egui::Rect::from_min_max(
             egui::pos2(0.0, 0.0),
@@ -480,7 +827,7 @@ pub fn draw_page_in_rect(
         );
         painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
     }
-    draw_paper_pattern(&painter, rect, paper);
+    draw_paper_pattern(&painter, rect, paper, dark_mode);
 
     // 2. Camada ghosting sutil (verso da folha espelhado)
     if let Some(ghost) = GhostingResolver::resolve(vm.notebook(), page.number) {
@@ -536,54 +883,181 @@ pub fn draw_page_in_rect(
         .filter(|m| m.page == page.number)
         .map(|m| (m.current.0 - m.start.0, m.current.1 - m.start.1))
         .unwrap_or((0.0, 0.0));
+    let transform_for_page = active_transform.as_ref().filter(|t| t.page == page.number);
 
-    // 3. Camada traços
-    for stroke in &page.layers.strokes {
+    // 2b. Camada de imagens incorporadas (com suporte a rotação, escala, mover e remover)
+    let mut image_resize_handles: Vec<(ImageId, egui::Rect, (f32, f32, f32, f32, f32))> =
+        Vec::new();
+    let mut image_delete_buttons: Vec<(ImageId, egui::Rect)> = Vec::new();
+    let mut image_hit_rects: Vec<(ImageId, egui::Rect)> = Vec::new();
+    for img in &page.layers.images {
+        let tex = image_textures.entry(img.id).or_insert_with(|| {
+            let decoded = image::load_from_memory(&img.png_bytes)
+                .map(|d| d.to_rgba8())
+                .unwrap_or_else(|_| image::RgbaImage::new(2, 2));
+            let size = [decoded.width() as usize, decoded.height() as usize];
+            let ci = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
+            ui.ctx()
+                .load_texture(format!("page_img_{}", img.id.0), ci, egui::TextureOptions::LINEAR)
+        });
+        let is_selected = is_sel_page && sel.images.contains(&img.id);
+        let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
+        let (w, h) = active_image_resize
+            .as_ref()
+            .filter(|r| r.page == page.number && r.id == img.id)
+            .map(|r| (r.current_w, r.current_h))
+            .unwrap_or((img.width, img.height));
+        let (cx_local, cy_local, draw_w, draw_h, draw_rot) =
+            if let Some(tr) = transform_for_page.filter(|_| is_selected) {
+                let icx = img.x + w * 0.5;
+                let icy = img.y + h * 0.5;
+                let rx = (icx - tr.center.0) * tr.scale_x;
+                let ry = (icy - tr.center.1) * tr.scale_y;
+                let ca = tr.angle_rad.cos();
+                let sa = tr.angle_rad.sin();
+                (
+                    tr.center.0 + rx * ca - ry * sa + tr.dx,
+                    tr.center.1 + rx * sa + ry * ca + tr.dy,
+                    (w * tr.scale_x.abs()).max(24.0),
+                    (h * tr.scale_y.abs()).max(24.0),
+                    img.rotation_rad + tr.angle_rad,
+                )
+            } else {
+                (
+                    img.x + dx + w * 0.5,
+                    img.y + dy + h * 0.5,
+                    w,
+                    h,
+                    img.rotation_rad,
+                )
+            };
+        let center_screen = egui::pos2(rect.left() + cx_local, rect.top() + cy_local);
+        let hw = draw_w * 0.5;
+        let hh = draw_h * 0.5;
+        let ca = draw_rot.cos();
+        let sa = draw_rot.sin();
+        let rot_pt = |lx: f32, ly: f32| {
+            egui::pos2(
+                center_screen.x + lx * ca - ly * sa,
+                center_screen.y + lx * sa + ly * ca,
+            )
+        };
+        let p_nw = rot_pt(-hw, -hh);
+        let p_ne = rot_pt(hw, -hh);
+        let p_se = rot_pt(hw, hh);
+        let p_sw = rot_pt(-hw, hh);
+
+        let mut mesh = egui::Mesh::with_texture(tex.id());
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p_nw,
+            uv: egui::pos2(0.0, 0.0),
+            color: egui::Color32::WHITE,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p_ne,
+            uv: egui::pos2(1.0, 0.0),
+            color: egui::Color32::WHITE,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p_se,
+            uv: egui::pos2(1.0, 1.0),
+            color: egui::Color32::WHITE,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: p_sw,
+            uv: egui::pos2(0.0, 1.0),
+            color: egui::Color32::WHITE,
+        });
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+
+        let img_rect = egui::Rect::from_center_size(center_screen, egui::vec2(draw_w, draw_h));
+        image_hit_rects.push((img.id, img_rect));
+
+        if is_selected && transform_for_page.is_none() {
+            let blue = egui::Color32::from_rgb(56, 132, 244);
+            painter.add(egui::Shape::closed_line(
+                vec![p_nw, p_ne, p_se, p_sw],
+                egui::Stroke::new(1.5, blue),
+            ));
+            let corner = egui::Rect::from_center_size(p_se, egui::vec2(11.0, 11.0));
+            painter.rect_filled(corner, 2.0, egui::Color32::from_rgb(38, 104, 214));
+            image_resize_handles.push((
+                img.id,
+                corner.expand(5.0),
+                (img.x, img.y, w, h, img.rotation_rad),
+            ));
+
+            // Botão rápido de remover imagem (×) no canto superior direito
+            let del_rect = egui::Rect::from_center_size(p_ne, egui::vec2(18.0, 18.0));
+            painter.circle_filled(del_rect.center(), 9.0, egui::Color32::from_rgb(205, 58, 58));
+            painter.text(
+                del_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "×",
+                egui::FontId::proportional(13.0),
+                egui::Color32::WHITE,
+            );
+            image_delete_buttons.push((img.id, del_rect.expand(4.0)));
+        }
+    }
+
+    // 3a. Camada de marcadores (highlight) — sempre POR TRÁS da tinta da caneta!
+    for stroke in page.layers.strokes.iter().filter(|s| s.is_highlighter) {
         let is_selected = is_sel_page && sel.strokes.contains(&stroke.id);
         let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
-        let pts: Vec<egui::Pos2> = if stroke.smooth {
-            smooth_stroke_points(&stroke.points, 5)
-        } else {
-            stroke.points.iter().map(|p| (p.x, p.y)).collect()
-        }
-        .into_iter()
-        .map(|(px, py)| egui::pos2(rect.left() + px + dx, rect.top() + py + dy))
-        .collect();
-        if pts.len() == 1 {
-            painter.circle_filled(
-                pts[0],
-                (stroke.width * 0.5).max(1.0),
-                to_egui_color(stroke.color),
-            );
-        } else if pts.len() >= 2 {
-            painter.add(egui::Shape::line(
-                pts.clone(),
-                egui::Stroke::new(stroke.width, to_egui_color(stroke.color)),
-            ));
-        }
+        draw_single_stroke(&painter, stroke, rect, dx, dy, transform_for_page, is_selected);
+    }
 
-        if is_selected && !pts.is_empty() {
-            let mut min_x = f32::MAX;
-            let mut min_y = f32::MAX;
-            let mut max_x = f32::MIN;
-            let mut max_y = f32::MIN;
-            for p in &pts {
-                min_x = min_x.min(p.x);
-                min_y = min_y.min(p.y);
-                max_x = max_x.max(p.x);
-                max_y = max_y.max(p.y);
-            }
-            let bb = egui::Rect::from_min_max(
-                egui::pos2(min_x - 4.0, min_y - 4.0),
-                egui::pos2(max_x + 4.0, max_y + 4.0),
+    // 3b. Camada de tabelas
+    let mut table_dividers: Vec<(TableId, bool, usize, egui::Rect)> = Vec::new();
+    for tbl in &page.layers.tables {
+        let is_selected = is_sel_page && sel.tables.contains(&tbl.id);
+        let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
+        let tx = rect.left() + tbl.x + dx;
+        let ty = rect.top() + tbl.y + dy;
+        let total_w = tbl.total_width();
+        let total_h = tbl.total_height();
+        let st = egui::Stroke::new(tbl.stroke_width, to_egui_color(tbl.color));
+        let outer = egui::Rect::from_min_size(egui::pos2(tx, ty), egui::vec2(total_w, total_h));
+        painter.rect_stroke(outer, 0.0, st, egui::StrokeKind::Middle);
+
+        let mut cx = tx;
+        for (i, &cw) in tbl.col_widths.iter().enumerate() {
+            cx += cw;
+            painter.line_segment([egui::pos2(cx, ty), egui::pos2(cx, ty + total_h)], st);
+            let hit = egui::Rect::from_min_max(
+                egui::pos2(cx - 5.0, ty),
+                egui::pos2(cx + 5.0, ty + total_h),
             );
+            table_dividers.push((tbl.id, true, i, hit));
+        }
+        let mut ry = ty;
+        for (i, &rh) in tbl.row_heights.iter().enumerate() {
+            ry += rh;
+            painter.line_segment([egui::pos2(tx, ry), egui::pos2(tx + total_w, ry)], st);
+            let hit = egui::Rect::from_min_max(
+                egui::pos2(tx, ry - 5.0),
+                egui::pos2(tx + total_w, ry + 5.0),
+            );
+            table_dividers.push((tbl.id, false, i, hit));
+        }
+        if is_selected {
             painter.rect_stroke(
-                bb,
-                3.0,
+                outer.expand(3.0),
+                2.0,
                 egui::Stroke::new(1.2, egui::Color32::from_rgb(56, 132, 244)),
                 egui::StrokeKind::Outside,
             );
         }
+    }
+
+    // 3c. Camada de traços de caneta e formas (por cima dos marcadores!)
+    for stroke in page.layers.strokes.iter().filter(|s| !s.is_highlighter) {
+        let is_selected = is_sel_page && sel.strokes.contains(&stroke.id);
+        let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
+        draw_single_stroke(&painter, stroke, rect, dx, dy, transform_for_page, is_selected);
     }
 
     // 4. Camada blocos de texto (com LayoutJob por linha e edição inline isolada em Area)
@@ -764,11 +1238,18 @@ pub fn draw_page_in_rect(
                 );
 
                 if committed {
-                    let _ = vm.dispatch(NotebookCommand::UpdateTextBox {
-                        page: edit.page,
-                        id: edit.id,
-                        content: edit.buffer.clone(),
-                    });
+                    if edit.buffer.trim().is_empty() {
+                        let _ = vm.dispatch(NotebookCommand::DeleteTextBox {
+                            page: edit.page,
+                            id: edit.id,
+                        });
+                    } else {
+                        let _ = vm.dispatch(NotebookCommand::UpdateTextBox {
+                            page: edit.page,
+                            id: edit.id,
+                            content: edit.buffer.clone(),
+                        });
+                    }
                     *inline_edit = None;
                 }
             }
@@ -851,9 +1332,60 @@ pub fn draw_page_in_rect(
     painter.rect_stroke(
         rect,
         rounding,
-        egui::Stroke::new(0.8, egui::Color32::from_rgb(198, 188, 170)),
+        egui::Stroke::new(
+            0.8,
+            if dark_mode {
+                egui::Color32::from_rgb(78, 76, 72)
+            } else {
+                egui::Color32::from_rgb(198, 188, 170)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
+
+    // Menu de contexto com botão direito
+    response.context_menu(|ui| {
+        ui.label(egui::RichText::new(format!("Página {}", page.number.get())).strong());
+        ui.separator();
+        if ui.button(format!("🖼 {}", strings.insert_image())).clicked() {
+            ctx_action = PageContextAction::InsertImageFile(page.number);
+            ui.close_menu();
+        }
+        if ui.button(format!("📋 {}", strings.paste_image())).clicked() {
+            ctx_action = PageContextAction::PasteImageClipboard(page.number);
+            ui.close_menu();
+        }
+        ui.separator();
+        if !vm.selection().is_empty() && vm.selection().page == Some(page.number) {
+            if ui.button(format!("⟲ {}", strings.transform())).clicked() {
+                ctx_action = PageContextAction::StartTransform(page.number);
+                ui.close_menu();
+            }
+            if ui.button("🗑 Apagar seleção (Del)").clicked() {
+                let _ = vm.dispatch(NotebookCommand::DeleteSelection);
+                ui.close_menu();
+            }
+        }
+        if ui.button("Selecionar tudo (Ctrl+A)").clicked() {
+            let _ = vm.dispatch(NotebookCommand::SelectAllOnPage(page.number));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(vm.can_undo(), egui::Button::new(format!("↩ {}", strings.undo())))
+            .clicked()
+        {
+            let _ = vm.dispatch(NotebookCommand::Undo);
+            ui.close_menu();
+        }
+        if ui
+            .add_enabled(vm.can_redo(), egui::Button::new(format!("↪ {}", strings.redo())))
+            .clicked()
+        {
+            let _ = vm.dispatch(NotebookCommand::Redo);
+            ui.close_menu();
+        }
+    });
 
     // Captura imediata de eventos de ponteiro (sem esperar drag threshold para Wacom Intuos!)
     let (primary_pressed, primary_down, primary_released, pointer_pos) = ui.input(|i| {
@@ -867,6 +1399,262 @@ pub fn draw_page_in_rect(
     let pointer_in_rect = pointer_pos.filter(|p| rect.contains(*p));
     if primary_pressed && pointer_in_rect.is_some() {
         *last_focused_page = Some(page.number);
+    }
+
+    // Interação prioritária com overlay de Transformação (Ctrl+T)
+    if let Some(tr) = active_transform.as_mut() {
+        if tr.page == page.number {
+            let cx = rect.left() + tr.center.0 + tr.dx;
+            let cy = rect.top() + tr.center.1 + tr.dy;
+            let hw = tr.half_size.0 * tr.scale_x.abs().max(0.15);
+            let hh = tr.half_size.1 * tr.scale_y.abs().max(0.15);
+            let cos_a = tr.angle_rad.cos();
+            let sin_a = tr.angle_rad.sin();
+            let rot = |lx: f32, ly: f32| {
+                egui::pos2(cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a)
+            };
+            let nw = rot(-hw, -hh);
+            let ne = rot(hw, -hh);
+            let se = rot(hw, hh);
+            let sw = rot(-hw, hh);
+            let top_mid = rot(0.0, -hh);
+            let rot_handle = rot(0.0, -hh - 26.0);
+
+            let stroke_blue = egui::Stroke::new(1.5, egui::Color32::from_rgb(56, 132, 244));
+            painter.add(egui::Shape::closed_line(vec![nw, ne, se, sw], stroke_blue));
+            painter.line_segment([top_mid, rot_handle], stroke_blue);
+            painter.circle_filled(rot_handle, 6.0, egui::Color32::from_rgb(245, 190, 95));
+            painter.circle_stroke(rot_handle, 6.0, stroke_blue);
+            for corner in [nw, ne, se, sw] {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(corner, egui::vec2(10.0, 10.0)),
+                    2.0,
+                    egui::Color32::from_rgb(56, 132, 244),
+                );
+            }
+
+            if primary_pressed {
+                if let Some(pos) = pointer_pos {
+                    let local = (pos.x - rect.left(), pos.y - rect.top());
+                    let handle = if pos.distance(rot_handle) <= 12.0 {
+                        Some(TransformHandle::Rotate)
+                    } else if pos.distance(nw) <= 10.0 {
+                        Some(TransformHandle::ScaleNW)
+                    } else if pos.distance(ne) <= 10.0 {
+                        Some(TransformHandle::ScaleNE)
+                    } else if pos.distance(sw) <= 10.0 {
+                        Some(TransformHandle::ScaleSW)
+                    } else if pos.distance(se) <= 10.0 {
+                        Some(TransformHandle::ScaleSE)
+                    } else if pos.distance(egui::pos2(cx, cy)) <= hw.max(hh) + 12.0 {
+                        Some(TransformHandle::Move)
+                    } else {
+                        None
+                    };
+                    if let Some(h) = handle {
+                        tr.dragging = Some(h);
+                        tr.drag_start_pointer = local;
+                        tr.drag_orig_dx = tr.dx;
+                        tr.drag_orig_dy = tr.dy;
+                        tr.drag_orig_sx = tr.scale_x;
+                        tr.drag_orig_sy = tr.scale_y;
+                        tr.drag_orig_angle = tr.angle_rad;
+                    }
+                }
+            } else if primary_down {
+                if let (Some(h), Some(pos)) = (tr.dragging, pointer_pos) {
+                    let local = (pos.x - rect.left(), pos.y - rect.top());
+                    let ddx = local.0 - tr.drag_start_pointer.0;
+                    let ddy = local.1 - tr.drag_start_pointer.1;
+                    match h {
+                        TransformHandle::Move => {
+                            tr.dx = tr.drag_orig_dx + ddx;
+                            tr.dy = tr.drag_orig_dy + ddy;
+                        }
+                        TransformHandle::Rotate => {
+                            let c_local = (tr.center.0 + tr.dx, tr.center.1 + tr.dy);
+                            let a0 = (tr.drag_start_pointer.1 - c_local.1)
+                                .atan2(tr.drag_start_pointer.0 - c_local.0);
+                            let a1 = (local.1 - c_local.1).atan2(local.0 - c_local.0);
+                            tr.angle_rad = tr.drag_orig_angle + (a1 - a0);
+                        }
+                        TransformHandle::ScaleSE | TransformHandle::ScaleNE => {
+                            tr.scale_x = (tr.drag_orig_sx + ddx / tr.half_size.0.max(12.0)).clamp(0.2, 5.0);
+                            tr.scale_y = (tr.drag_orig_sy
+                                + if h == TransformHandle::ScaleSE { ddy } else { -ddy }
+                                    / tr.half_size.1.max(12.0))
+                            .clamp(0.2, 5.0);
+                        }
+                        TransformHandle::ScaleSW | TransformHandle::ScaleNW => {
+                            tr.scale_x = (tr.drag_orig_sx - ddx / tr.half_size.0.max(12.0)).clamp(0.2, 5.0);
+                            tr.scale_y = (tr.drag_orig_sy
+                                + if h == TransformHandle::ScaleSW { ddy } else { -ddy }
+                                    / tr.half_size.1.max(12.0))
+                            .clamp(0.2, 5.0);
+                        }
+                    }
+                }
+            } else if primary_released {
+                tr.dragging = None;
+            }
+
+            let (enter, esc) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if enter {
+                let done = active_transform.take().unwrap();
+                let _ = vm.dispatch(NotebookCommand::TransformSelection {
+                    page: done.page,
+                    center_x: done.center.0,
+                    center_y: done.center.1,
+                    dx: done.dx,
+                    dy: done.dy,
+                    scale_x: done.scale_x,
+                    scale_y: done.scale_y,
+                    angle_rad: done.angle_rad,
+                });
+            } else if esc {
+                *active_transform = None;
+            }
+            return ctx_action;
+        }
+    }
+
+    // Interação prioritária com redimensionamento de imagem
+    if let Some(ir) = active_image_resize.as_mut() {
+        if ir.page == page.number {
+            if primary_down {
+                if let Some(pos) = pointer_pos {
+                    let dx = (pos.x - rect.left()) - ir.start_pointer.0;
+                    let dy = (pos.y - rect.top()) - ir.start_pointer.1;
+                    ir.current_w = (ir.orig_w + dx).max(24.0);
+                    ir.current_h = (ir.orig_h + dy).max(24.0);
+                }
+            }
+            if primary_released {
+                let done = active_image_resize.take().unwrap();
+                let rot = vm
+                    .notebook()
+                    .page(done.page)
+                    .and_then(|p| p.layers.images.iter().find(|i| i.id == done.id))
+                    .map(|i| i.rotation_rad)
+                    .unwrap_or(0.0);
+                let _ = vm.dispatch(NotebookCommand::TransformImage {
+                    page: done.page,
+                    id: done.id,
+                    x: done.orig_x,
+                    y: done.orig_y,
+                    width: done.current_w,
+                    height: done.current_h,
+                    rotation_rad: rot,
+                });
+            }
+            return ctx_action;
+        }
+    }
+    if primary_pressed {
+        if let Some(pos) = pointer_in_rect {
+            for (img_id, del_rect) in &image_delete_buttons {
+                if del_rect.contains(pos) {
+                    let _ = vm.dispatch(NotebookCommand::SelectImage {
+                        page: page.number,
+                        id: *img_id,
+                    });
+                    let _ = vm.dispatch(NotebookCommand::DeleteSelection);
+                    return ctx_action;
+                }
+            }
+            for (img_id, handle_rect, (x, y, w, h, _rot)) in &image_resize_handles {
+                if handle_rect.contains(pos) {
+                    *active_image_resize = Some(ActiveImageResize {
+                        page: page.number,
+                        id: *img_id,
+                        start_pointer: (pos.x - rect.left(), pos.y - rect.top()),
+                        orig_x: *x,
+                        orig_y: *y,
+                        orig_w: *w,
+                        orig_h: *h,
+                        current_w: *w,
+                        current_h: *h,
+                    });
+                    return ctx_action;
+                }
+            }
+            // Clicar diretamente numa imagem seleciona-a quando em ferramenta de seleção/mover
+            if matches!(
+                vm.active_tool(),
+                ToolKind::Move | ToolKind::RectSelect | ToolKind::LassoSelect
+            ) {
+                for (img_id, hit_rect) in image_hit_rects.iter().rev() {
+                    if hit_rect.contains(pos) {
+                        let _ = vm.dispatch(NotebookCommand::SelectImage {
+                            page: page.number,
+                            id: *img_id,
+                        });
+                        if matches!(vm.active_tool(), ToolKind::Move) {
+                            let lx = pos.x - rect.left();
+                            let ly = pos.y - rect.top();
+                            *active_move_drag = Some(ActiveMoveDrag {
+                                page: page.number,
+                                start: (lx, ly),
+                                current: (lx, ly),
+                            });
+                        }
+                        return ctx_action;
+                    }
+                }
+            }
+        }
+    }
+
+    // Interação prioritária com divisórias de tabela (redimensionar linhas e colunas)
+    if let Some(td) = active_table_divider.as_mut() {
+        if td.page == page.number {
+            if primary_down {
+                if let Some(pos) = pointer_pos {
+                    let cur = if td.is_col { pos.x } else { pos.y };
+                    let delta = cur - td.last_pointer;
+                    if delta.abs() > 0.5 {
+                        let _ = vm.dispatch(NotebookCommand::ResizeTableDivider {
+                            page: td.page,
+                            id: td.id,
+                            is_col: td.is_col,
+                            index: td.index,
+                            delta,
+                        });
+                        td.last_pointer = cur;
+                    }
+                }
+            }
+            if primary_released {
+                *active_table_divider = None;
+            }
+            return ctx_action;
+        }
+    }
+    if let Some(pos) = pointer_in_rect {
+        for (tbl_id, is_col, idx, hit_rect) in &table_dividers {
+            if hit_rect.contains(pos) {
+                ui.ctx().set_cursor_icon(if *is_col {
+                    egui::CursorIcon::ResizeHorizontal
+                } else {
+                    egui::CursorIcon::ResizeVertical
+                });
+                if primary_pressed {
+                    *active_table_divider = Some(ActiveTableDividerDrag {
+                        page: page.number,
+                        id: *tbl_id,
+                        is_col: *is_col,
+                        index: *idx,
+                        last_pointer: if *is_col { pos.x } else { pos.y },
+                    });
+                    return ctx_action;
+                }
+            }
+        }
     }
 
     // Interação prioritária com alças de mover/redimensionar caixa de texto selecionada
@@ -922,7 +1710,7 @@ pub fn draw_page_in_rect(
                     }
                 }
             }
-            return;
+            return ctx_action;
         }
     }
 
@@ -957,7 +1745,32 @@ pub fn draw_page_in_rect(
                         current_width: h.block.width,
                         current_height: init_h,
                     });
-                    return;
+                    return ctx_action;
+                }
+            }
+        }
+    }
+
+    // Clique em links externos em blocos de texto (quando não está a editar o bloco)
+    if response.clicked() && inline_edit.is_none() {
+        if let Some(pos) = pointer_in_rect {
+            for block in &page.layers.text_blocks {
+                let urls: Vec<String> = split_text_with_urls(&block.content)
+                    .into_iter()
+                    .filter(|(_, is_url)| *is_url)
+                    .map(|(u, _)| normalize_external_url(u))
+                    .collect();
+                if urls.is_empty() {
+                    continue;
+                }
+                let b_rect = measure_text_block_rect(&painter, block, rect.min);
+                if b_rect.expand(3.0).contains(pos)
+                    && matches!(vm.active_tool(), ToolKind::Move | ToolKind::RectSelect | ToolKind::Pen { .. })
+                {
+                    if let Some(url) = urls.first() {
+                        open_url_in_browser(url);
+                        return ctx_action;
+                    }
                 }
             }
         }
@@ -1032,13 +1845,83 @@ pub fn draw_page_in_rect(
                 }
             }
         }
-        ToolKind::Shape { kind, color, width } => {
+        ToolKind::Highlighter { color, width } => {
+            let preview_col = egui::Color32::from_rgba_unmultiplied(
+                color.r,
+                color.g,
+                color.b,
+                color.a.min(110),
+            );
+            if primary_pressed {
+                if let Some(pos) = pointer_in_rect {
+                    let local = StrokePoint {
+                        x: pos.x - rect.left(),
+                        y: pos.y - rect.top(),
+                        pressure: 1.0,
+                    };
+                    *active_stroke = Some((page.number, vec![local]));
+                }
+            } else if primary_down {
+                if let Some(pos) = pointer_in_rect {
+                    if let Some((stroke_page, pts)) = active_stroke.as_mut() {
+                        if *stroke_page == page.number {
+                            let local = StrokePoint {
+                                x: pos.x - rect.left(),
+                                y: pos.y - rect.top(),
+                                pressure: 1.0,
+                            };
+                            let should_push = pts.last().is_none_or(|prev| {
+                                let dx = prev.x - local.x;
+                                let dy = prev.y - local.y;
+                                dx * dx + dy * dy >= 0.25
+                            });
+                            if should_push {
+                                pts.push(local);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((stroke_page, pts)) = active_stroke.as_ref() {
+                if *stroke_page == page.number && pts.len() >= 2 {
+                    let smoothed = smooth_stroke_points(pts, 4);
+                    let screen_pts: Vec<egui::Pos2> = smoothed
+                        .into_iter()
+                        .map(|(px, py)| egui::pos2(rect.left() + px, rect.top() + py))
+                        .collect();
+                    painter.add(egui::Shape::line(
+                        screen_pts,
+                        egui::Stroke::new(width, preview_col),
+                    ));
+                }
+            }
+            if primary_released {
+                if active_stroke
+                    .as_ref()
+                    .is_some_and(|(sp, _)| *sp == page.number)
+                {
+                    if let Some((sp, pts)) = active_stroke.take() {
+                        let _ = vm.dispatch(NotebookCommand::CommitStroke {
+                            page: sp,
+                            points: pts,
+                        });
+                    }
+                }
+            }
+        }
+        ToolKind::Shape {
+            kind,
+            color,
+            width,
+            filled,
+        } => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
                     let pt = (pos.x - rect.left(), pos.y - rect.top());
                     *active_shape = Some(ActiveShapeDrag {
                         page: page.number,
                         kind,
+                        filled,
                         start: pt,
                         current: pt,
                     });
@@ -1055,16 +1938,16 @@ pub fn draw_page_in_rect(
             if let Some(s) = active_shape.as_ref() {
                 if s.page == page.number {
                     let preview = generate_shape_points(s.kind, s.start, s.current);
-                    let screen_pts: Vec<egui::Pos2> = preview
-                        .into_iter()
-                        .map(|pt| egui::pos2(rect.left() + pt.x, rect.top() + pt.y))
-                        .collect();
-                    if screen_pts.len() >= 2 {
-                        painter.add(egui::Shape::line(
-                            screen_pts,
-                            egui::Stroke::new(width, to_egui_color(color)),
-                        ));
-                    }
+                    let temp = Stroke {
+                        id: core_model::StrokeId(0),
+                        color,
+                        width,
+                        smooth: false,
+                        is_highlighter: false,
+                        filled: s.filled && matches!(s.kind, ShapeKind::Rectangle | ShapeKind::Circle),
+                        points: preview,
+                    };
+                    draw_single_stroke(&painter, &temp, rect, 0.0, 0.0, None, false);
                 }
             }
             if primary_released {
@@ -1077,6 +1960,77 @@ pub fn draw_page_in_rect(
                             let _ = vm.dispatch(NotebookCommand::CommitStroke {
                                 page: s.page,
                                 points: pts,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        ToolKind::Table {
+            rows,
+            cols,
+            color,
+            stroke_width,
+        } => {
+            if primary_pressed {
+                if let Some(pos) = pointer_in_rect {
+                    let pt = (pos.x - rect.left(), pos.y - rect.top());
+                    *active_table = Some(ActiveTableDrag {
+                        page: page.number,
+                        rows,
+                        cols,
+                        color,
+                        stroke_width,
+                        start: pt,
+                        current: pt,
+                    });
+                }
+            } else if primary_down {
+                if let Some(pos) = pointer_in_rect {
+                    if let Some(t) = active_table.as_mut() {
+                        if t.page == page.number {
+                            t.current = (pos.x - rect.left(), pos.y - rect.top());
+                        }
+                    }
+                }
+            }
+            if let Some(t) = active_table.as_ref() {
+                if t.page == page.number {
+                    let x0 = t.start.0.min(t.current.0) + rect.left();
+                    let y0 = t.start.1.min(t.current.1) + rect.top();
+                    let w = (t.current.0 - t.start.0).abs();
+                    let h = (t.current.1 - t.start.1).abs();
+                    let st = egui::Stroke::new(t.stroke_width, to_egui_color(t.color));
+                    let pr = egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(w, h));
+                    painter.rect_stroke(pr, 0.0, st, egui::StrokeKind::Middle);
+                    for c in 1..t.cols {
+                        let x = x0 + w * (c as f32 / t.cols as f32);
+                        painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y0 + h)], st);
+                    }
+                    for r in 1..t.rows {
+                        let y = y0 + h * (r as f32 / t.rows as f32);
+                        painter.line_segment([egui::pos2(x0, y), egui::pos2(x0 + w, y)], st);
+                    }
+                }
+            }
+            if primary_released {
+                if active_table.as_ref().is_some_and(|t| t.page == page.number) {
+                    if let Some(t) = active_table.take() {
+                        let x = t.start.0.min(t.current.0);
+                        let y = t.start.1.min(t.current.1);
+                        let w = (t.current.0 - t.start.0).abs();
+                        let h = (t.current.1 - t.start.1).abs();
+                        if w >= 24.0 && h >= 18.0 {
+                            let _ = vm.dispatch(NotebookCommand::AddTable {
+                                page: t.page,
+                                x,
+                                y,
+                                width: w,
+                                height: h,
+                                rows: t.rows,
+                                cols: t.cols,
+                                color: t.color,
+                                stroke_width: t.stroke_width,
                             });
                         }
                     }
@@ -1307,4 +2261,6 @@ pub fn draw_page_in_rect(
             }
         }
     }
+
+    ctx_action
 }

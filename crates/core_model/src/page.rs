@@ -57,6 +57,12 @@ pub struct StrokeId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextBlockId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TableId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImageId(pub u64);
+
 /// Ponto de um traço de caneta em coordenadas normalizadas ou lógicas da página.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StrokePoint {
@@ -70,7 +76,7 @@ fn default_true() -> bool {
     true
 }
 
-/// Traço vetorial desenhado na camada de tinta.
+/// Traço vetorial desenhado na camada de tinta ou marcador.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
     pub id: StrokeId,
@@ -78,6 +84,10 @@ pub struct Stroke {
     pub width: f32,
     #[serde(default = "default_true")]
     pub smooth: bool,
+    #[serde(default)]
+    pub is_highlighter: bool,
+    #[serde(default)]
+    pub filled: bool,
     pub points: Vec<StrokePoint>,
 }
 
@@ -103,15 +113,56 @@ pub struct TextBlock {
     pub color: ColorRgba,
 }
 
+/// Tabela vetorial redimensionável na página.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableElement {
+    pub id: TableId,
+    pub x: f32,
+    pub y: f32,
+    pub col_widths: Vec<f32>,
+    pub row_heights: Vec<f32>,
+    pub color: ColorRgba,
+    pub stroke_width: f32,
+}
+
+impl TableElement {
+    pub fn total_width(&self) -> f32 {
+        self.col_widths.iter().sum::<f32>().max(20.0)
+    }
+
+    pub fn total_height(&self) -> f32 {
+        self.row_heights.iter().sum::<f32>().max(20.0)
+    }
+}
+
+/// Imagem inserida numa página (codificada em PNG para persistência portátil).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageImage {
+    pub id: ImageId,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub rotation_rad: f32,
+    pub png_bytes: Vec<u8>,
+}
+
 /// Camadas organizadas de uma página.
 /// A camada de fundo/pauta vem do `PaperStyle` do caderno e a de ghosting
 /// é resolvida dinamicamente pelo `GhostingResolver` a partir da página adjacente.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PageLayers {
-    /// Camada de traços (caneta / apagados pela borracha).
+    /// Camada de traços (caneta, marcador, formas / apagados pela borracha).
     pub strokes: Vec<Stroke>,
     /// Camada de blocos de texto (teclado).
     pub text_blocks: Vec<TextBlock>,
+    /// Camada de tabelas com linhas e colunas redimensionáveis.
+    #[serde(default)]
+    pub tables: Vec<TableElement>,
+    /// Camada de imagens incorporadas na página.
+    #[serde(default)]
+    pub images: Vec<PageImage>,
 }
 
 /// Representa uma única página física do caderno.

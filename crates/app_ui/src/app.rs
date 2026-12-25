@@ -1,10 +1,13 @@
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use core_model::{
-    AppConfig, ColorRgba, CoverStyle, InMemoryNotebookStore, JsonFileNotebookStore, NotebookStore,
-    PageNumber, PaperPattern, PaperStyle, StrokePoint,
+    AppConfig, ColorRgba, CoverStyle, ImageId, InMemoryNotebookStore, JsonFileNotebookStore,
+    Language, NotebookStore, PageNumber, PaperPattern, PaperStyle, PaperTheme, ShelfTheme,
+    StrokePoint,
 };
 use core_vm::{
     EraserMode, LibraryCommand, LibraryViewModel, NotebookCommand, NotebookViewModel, ShapeKind,
@@ -13,18 +16,21 @@ use core_vm::{
 use eframe::egui;
 
 use crate::book_renderer::{
-    ActiveMoveDrag, ActiveSelectionDrag, ActiveShapeDrag, ActiveTextTransform, InlineTextEdit,
+    ActiveImageResize, ActiveMoveDrag, ActiveSelectionDrag, ActiveShapeDrag, ActiveTableDividerDrag,
+    ActiveTableDrag, ActiveTextTransform, ActiveTransformState, InlineTextEdit, PageContextAction,
 };
-use crate::bookshelf_ui::{draw_bookshelf, BookshelfAction, BookshelfState};
+use crate::bookshelf_ui::{BookshelfAction, BookshelfState, draw_bookshelf};
 use crate::cover_editor::{
-    draw_cover_editor_modal, draw_info_modal, CoverEditorDraft, NotebookInfoModal,
+    CoverEditorDraft, NotebookInfoModal, draw_cover_editor_modal, draw_info_modal,
 };
 use crate::fonts::register_system_fonts;
-use crate::notebook_view::{draw_notebook_view, NotebookViewContext};
-use crate::ribbon_ui::{build_text_tool, RibbonState, RibbonTab};
+use crate::i18n::Strings;
+use crate::notebook_view::{NotebookViewContext, draw_notebook_view};
+use crate::pdf_export::{PdfExportModal, draw_pdf_export_modal};
+use crate::ribbon_ui::{PageViewPreference, RibbonState, RibbonTab, build_text_tool};
 use crate::textures::generate_paper_texture_image;
 use crate::updater::{
-    apply_update_and_restart, current_app_version, open_url_in_browser, UpdateChecker, UpdateStatus,
+    UpdateChecker, UpdateStatus, apply_update_and_restart, current_app_version, open_url_in_browser,
 };
 
 pub struct CadernoApp {
@@ -32,11 +38,16 @@ pub struct CadernoApp {
     pub active_notebook: Option<NotebookViewModel>,
     active_stroke: Option<(PageNumber, Vec<StrokePoint>)>,
     active_shape: Option<ActiveShapeDrag>,
+    active_table: Option<ActiveTableDrag>,
+    active_table_divider: Option<ActiveTableDividerDrag>,
+    active_image_resize: Option<ActiveImageResize>,
+    active_transform: Option<ActiveTransformState>,
     active_sel_drag: Option<ActiveSelectionDrag>,
     active_move_drag: Option<ActiveMoveDrag>,
     active_text_transform: Option<ActiveTextTransform>,
     inline_edit: Option<InlineTextEdit>,
     last_focused_page: Option<PageNumber>,
+    single_page_cursor: PageNumber,
     page_jump_input: String,
     system_fonts: Vec<String>,
     selected_font: String,
@@ -46,19 +57,43 @@ pub struct CadernoApp {
     text_strikethrough: bool,
     pen_color: ColorRgba,
     pen_width: f32,
+    highlighter_color: ColorRgba,
+    highlighter_width: f32,
     eraser_radius: f32,
     eraser_mode: EraserMode,
     shape_kind: ShapeKind,
+    shape_filled: bool,
+    table_rows: usize,
+    table_cols: usize,
     active_tab: RibbonTab,
+    view_pref: PageViewPreference,
     cover_draft: CoverEditorDraft,
     info_modal: Option<NotebookInfoModal>,
     cover_textures: HashMap<PathBuf, egui::TextureHandle>,
+    image_textures: HashMap<ImageId, egui::TextureHandle>,
     paper_texture_cache: Option<((u8, u8, u8, u8), egui::TextureHandle)>,
     book_open_animation_enabled: bool,
     opening_origin_rect: Option<egui::Rect>,
     settings_error: Option<String>,
+    settings_open: bool,
+    help_open: bool,
+    fullscreen: bool,
+    startup_maximize_pending: bool,
+    paper_theme: PaperTheme,
+    language: Language,
+    shelf_theme: ShelfTheme,
     updater: UpdateChecker,
+    autosave_enabled: bool,
+    pdf_export_requested: bool,
+    insert_image_requested: bool,
+    start_transform_requested: bool,
+    tool_switched: bool,
+    pdf_modal: Option<PdfExportModal>,
+    bookshelf_notice: Option<(String, bool)>,
+    last_window_title: String,
 }
+
+const AUTOSAVE_IDLE: Duration = Duration::from_millis(1200);
 
 impl CadernoApp {
     fn seed_initial_notebooks(library: &mut LibraryViewModel) {
@@ -68,6 +103,7 @@ impl CadernoApp {
         let _ = library.dispatch(LibraryCommand::CreateNotebook {
             title: "Caderno de Notas".into(),
             group: None,
+            tags: Vec::new(),
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(46, 86, 122),
             },
@@ -77,6 +113,7 @@ impl CadernoApp {
         let _ = library.dispatch(LibraryCommand::CreateNotebook {
             title: "Diário de Projetos".into(),
             group: Some("Rascunhos".into()),
+            tags: vec!["Rascunhos".into()],
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(138, 68, 52),
             },
@@ -103,17 +140,23 @@ impl CadernoApp {
 
         let mut library = LibraryViewModel::new(store).expect("store initialization");
         Self::seed_initial_notebooks(&mut library);
+        let cfg = AppConfig::load();
 
         Self {
             library,
             active_notebook: None,
             active_stroke: None,
             active_shape: None,
+            active_table: None,
+            active_table_divider: None,
+            active_image_resize: None,
+            active_transform: None,
             active_sel_drag: None,
             active_move_drag: None,
             active_text_transform: None,
             inline_edit: None,
             last_focused_page: None,
+            single_page_cursor: PageNumber::new(1).expect("1 is non-zero"),
             page_jump_input: "1".to_string(),
             system_fonts,
             selected_font,
@@ -123,24 +166,155 @@ impl CadernoApp {
             text_strikethrough: false,
             pen_color: ColorRgba::rgb(28, 42, 68),
             pen_width: 2.2,
+            highlighter_color: ColorRgba::rgba(255, 238, 88, 95),
+            highlighter_width: 18.0,
             eraser_radius: 14.0,
-            eraser_mode: EraserMode::WholeStroke,
+            // Borracha por área é o modo padrão.
+            eraser_mode: EraserMode::Area,
             shape_kind: ShapeKind::Line,
+            shape_filled: false,
+            table_rows: 3,
+            table_cols: 3,
             active_tab: RibbonTab::Write,
+            view_pref: PageViewPreference::Auto,
             cover_draft: CoverEditorDraft::default(),
             info_modal: None,
             cover_textures: HashMap::new(),
+            image_textures: HashMap::new(),
             paper_texture_cache: None,
             book_open_animation_enabled: true,
             opening_origin_rect: None,
             settings_error: None,
+            settings_open: false,
+            help_open: false,
+            fullscreen: false,
+            startup_maximize_pending: true,
+            paper_theme: if cfg.paper_theme == PaperTheme::ClassicPaper && cfg.dark_mode {
+                PaperTheme::DarkSlate
+            } else {
+                cfg.paper_theme
+            },
+            language: cfg.language,
+            shelf_theme: cfg.shelf_theme,
             updater: UpdateChecker::new(),
+            autosave_enabled: cfg.autosave_enabled,
+            pdf_export_requested: false,
+            insert_image_requested: false,
+            start_transform_requested: false,
+            tool_switched: false,
+            pdf_modal: None,
+            bookshelf_notice: None,
+            last_window_title: "Caderno Digital".to_string(),
+        }
+    }
+
+    fn persist_config(&mut self) {
+        let mut cfg = AppConfig::load();
+        cfg.autosave_enabled = self.autosave_enabled;
+        cfg.dark_mode = self.paper_theme.is_dark();
+        cfg.paper_theme = self.paper_theme;
+        cfg.language = self.language;
+        cfg.shelf_theme = self.shelf_theme;
+        match cfg.save() {
+            Ok(()) => self.settings_error = None,
+            Err(err) => {
+                self.settings_error = Some(format!("Falha ao guardar configuração: {err:?}"));
+            }
+        }
+    }
+
+    fn close_inline_edit_and_cleanup(&mut self) {
+        if let (Some(edit), Some(vm)) = (self.inline_edit.take(), self.active_notebook.as_mut()) {
+            if edit.buffer.trim().is_empty() {
+                let _ = vm.dispatch(NotebookCommand::DeleteTextBox {
+                    page: edit.page,
+                    id: edit.id,
+                });
+            } else {
+                let _ = vm.dispatch(NotebookCommand::UpdateTextBox {
+                    page: edit.page,
+                    id: edit.id,
+                    content: edit.buffer,
+                });
+            }
+        }
+    }
+
+    fn insert_image_from_file(&mut self, page: PageNumber) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Inserir imagem na página")
+            .add_filter("Imagens", &["png", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Ok(img) = image::open(&path) else {
+            self.settings_error = Some("Não foi possível abrir a imagem selecionada.".to_string());
+            return;
+        };
+        self.insert_dynamic_image_on_page(page, img);
+    }
+
+    fn insert_image_from_clipboard(&mut self, page: PageNumber) {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        let Ok(cb_img) = clipboard.get_image() else {
+            return;
+        };
+        let Some(rgba) = image::RgbaImage::from_raw(
+            cb_img.width as u32,
+            cb_img.height as u32,
+            cb_img.bytes.into_owned(),
+        ) else {
+            return;
+        };
+        self.insert_dynamic_image_on_page(page, image::DynamicImage::ImageRgba8(rgba));
+    }
+
+    fn insert_dynamic_image_on_page(&mut self, page: PageNumber, img: image::DynamicImage) {
+        let orig_w = img.width().max(1) as f32;
+        let orig_h = img.height().max(1) as f32;
+        let max_w = 280.0f32;
+        let scale = (max_w / orig_w).min(1.0);
+        let target_w = (orig_w * scale).max(40.0);
+        let target_h = (orig_h * scale).max(40.0);
+
+        let mut png_bytes = Vec::new();
+        let mut cursor = Cursor::new(&mut png_bytes);
+        if img.write_to(&mut cursor, image::ImageFormat::Png).is_err() {
+            return;
+        }
+        if let Some(vm) = self.active_notebook.as_mut() {
+            let _ = vm.dispatch(NotebookCommand::AddImage {
+                page,
+                x: 40.0,
+                y: 60.0,
+                width: target_w,
+                height: target_h,
+                png_bytes,
+            });
+        }
+    }
+
+    fn start_transform_on_page(&mut self, page: PageNumber) {
+        if let Some(vm) = self.active_notebook.as_ref() {
+            self.active_transform = ActiveTransformState::from_selection(vm, page);
+        }
+    }
+
+    fn open_pdf_export_modal(&mut self) {
+        if let Some(vm) = self.active_notebook.as_ref() {
+            let current_spread = vm.active_spread();
+            let pre: Vec<PageNumber> = vec![current_spread.0, current_spread.1];
+            self.pdf_modal = Some(PdfExportModal::new(vm.notebook().clone(), &pre));
         }
     }
 
     fn reload_library_from_config(&mut self) {
         self.active_notebook = None;
         self.inline_edit = None;
+        self.active_transform = None;
         let dir = JsonFileNotebookStore::configured_data_dir();
         let store: Arc<dyn NotebookStore> = match JsonFileNotebookStore::new(dir) {
             Ok(disk) => Arc::new(disk),
@@ -156,7 +330,8 @@ impl CadernoApp {
                 self.settings_error = None;
             }
             Err(err) => {
-                self.settings_error = Some(format!("Não foi possível carregar os cadernos: {err:?}"));
+                self.settings_error =
+                    Some(format!("Não foi possível carregar os cadernos: {err:?}"));
             }
         }
     }
@@ -185,26 +360,52 @@ impl CadernoApp {
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        // F11 alterna ecrã inteiro em qualquer momento.
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+
+        // Esc fecha caixa de texto em edição (mesmo quando tem foco) ou cancela transformação.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.inline_edit.is_some() {
+                self.close_inline_edit_and_cleanup();
+                return;
+            }
+            if self.active_transform.is_some() {
+                self.active_transform = None;
+                return;
+            }
+        }
+
         if self.cover_draft.open
             || self.info_modal.is_some()
+            || self.settings_open
+            || self.help_open
             || self.inline_edit.is_some()
             || ctx.wants_keyboard_input()
         {
             return;
         }
-        let Some(vm) = self.active_notebook.as_mut() else {
+        let Some(vm) = self.active_notebook.as_ref() else {
             return;
         };
+        let target_page = self
+            .last_focused_page
+            .unwrap_or_else(|| vm.active_spread().0);
 
         let (
             ctrl_s,
             ctrl_z,
             ctrl_shift_z,
             ctrl_a,
+            ctrl_t,
+            ctrl_v,
             del,
             left,
             right,
             key_c,
+            key_h,
             key_b,
             key_t,
             key_f,
@@ -219,10 +420,13 @@ impl CadernoApp {
                 ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 ctrl && i.key_pressed(egui::Key::A),
+                ctrl && i.key_pressed(egui::Key::T),
+                ctrl && i.key_pressed(egui::Key::V),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
                 no_mod && i.key_pressed(egui::Key::C),
+                no_mod && i.key_pressed(egui::Key::H),
                 no_mod && i.key_pressed(egui::Key::B),
                 no_mod && i.key_pressed(egui::Key::T),
                 no_mod && i.key_pressed(egui::Key::F),
@@ -232,6 +436,19 @@ impl CadernoApp {
             )
         });
 
+        if ctrl_v {
+            self.insert_image_from_clipboard(target_page);
+            return;
+        }
+        if ctrl_t {
+            self.start_transform_on_page(target_page);
+            return;
+        }
+
+        let Some(vm) = self.active_notebook.as_mut() else {
+            return;
+        };
+
         if ctrl_s {
             let _ = vm.dispatch(NotebookCommand::Save);
         } else if ctrl_shift_z {
@@ -239,9 +456,6 @@ impl CadernoApp {
         } else if ctrl_z {
             let _ = vm.dispatch(NotebookCommand::Undo);
         } else if ctrl_a {
-            let target_page = self
-                .last_focused_page
-                .unwrap_or_else(|| vm.active_spread().0);
             let _ = vm.dispatch(NotebookCommand::SelectAllOnPage(target_page));
         } else if del {
             let _ = vm.dispatch(NotebookCommand::DeleteSelection);
@@ -254,6 +468,12 @@ impl CadernoApp {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Pen {
                 color: self.pen_color,
                 width: self.pen_width,
+            }));
+        } else if key_h {
+            self.active_tab = RibbonTab::Write;
+            let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Highlighter {
+                color: self.highlighter_color,
+                width: self.highlighter_width,
             }));
         } else if key_b {
             self.active_tab = RibbonTab::Write;
@@ -278,6 +498,7 @@ impl CadernoApp {
                 kind: self.shape_kind,
                 color: self.pen_color,
                 width: self.pen_width,
+                filled: self.shape_filled,
             }));
         } else if key_s {
             self.active_tab = RibbonTab::Selection;
@@ -292,9 +513,10 @@ impl CadernoApp {
     }
 
     fn request_close_notebook(&mut self) {
-        self.inline_edit = None;
+        self.close_inline_edit_and_cleanup();
+        self.active_transform = None;
         if let Some(vm) = self.active_notebook.as_mut() {
-            let _ = vm.dispatch(NotebookCommand::Save);
+            let _ = vm.dispatch(NotebookCommand::AutoSave);
             if self.book_open_animation_enabled {
                 let _ = vm.dispatch(NotebookCommand::StartClosing);
                 return;
@@ -306,10 +528,14 @@ impl CadernoApp {
     }
 
     fn draw_top_menu_bar(&mut self, ctx: &egui::Context) {
+        let strings = Strings::new(self.language);
         egui::TopBottomPanel::top("top_menu_bar").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
-                ui.menu_button("Ficheiro", |ui| {
-                    if ui.button("➕ Novo Caderno...").clicked() {
+                ui.menu_button(strings.menu_file(), |ui| {
+                    if ui
+                        .button(format!("➕ {}...", strings.new_notebook()))
+                        .clicked()
+                    {
                         self.cover_draft = CoverEditorDraft {
                             open: true,
                             ..Default::default()
@@ -317,22 +543,39 @@ impl CadernoApp {
                         ui.close_menu();
                     }
                     if let Some(vm) = self.active_notebook.as_mut() {
-                        if ui.button("💾 Guardar (Ctrl+S)").clicked() {
+                        if ui
+                            .button(format!("💾 {} (Ctrl+S)", strings.save()))
+                            .clicked()
+                        {
                             let _ = vm.dispatch(NotebookCommand::Save);
                             ui.close_menu();
                         }
-                        if ui.button("← Voltar à Estante").clicked() {
+                        if ui
+                            .button(format!("📄 {}", strings.export_pdf()))
+                            .clicked()
+                        {
+                            ui.close_menu();
+                            self.open_pdf_export_modal();
+                        }
+                        if ui.button(strings.back_to_shelf()).clicked() {
                             ui.close_menu();
                             self.request_close_notebook();
                         }
                     }
                 });
 
-                ui.menu_button("Editar", |ui| {
+                ui.menu_button(strings.menu_edit(), |ui| {
                     let can_undo = self.active_notebook.as_ref().is_some_and(|v| v.can_undo());
                     let can_redo = self.active_notebook.as_ref().is_some_and(|v| v.can_redo());
+                    let can_transform = self
+                        .active_notebook
+                        .as_ref()
+                        .is_some_and(|v| !v.selection().is_empty());
                     if ui
-                        .add_enabled(can_undo, egui::Button::new("↩ Desfazer (Ctrl+Z)"))
+                        .add_enabled(
+                            can_undo,
+                            egui::Button::new(format!("↩ {}", strings.undo())),
+                        )
                         .clicked()
                     {
                         if let Some(vm) = self.active_notebook.as_mut() {
@@ -341,7 +584,10 @@ impl CadernoApp {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(can_redo, egui::Button::new("↪ Refazer (Ctrl+Shift+Z)"))
+                        .add_enabled(
+                            can_redo,
+                            egui::Button::new(format!("↪ {}", strings.redo())),
+                        )
                         .clicked()
                     {
                         if let Some(vm) = self.active_notebook.as_mut() {
@@ -349,46 +595,39 @@ impl CadernoApp {
                         }
                         ui.close_menu();
                     }
-                });
-
-                ui.menu_button("Definições", |ui| {
-                    ui.checkbox(
-                        &mut self.book_open_animation_enabled,
-                        "Animar abrir/fechar caderno",
-                    );
                     ui.separator();
-                    let current_dir = JsonFileNotebookStore::configured_data_dir();
-                    ui.label(format!("Pasta dos cadernos: {}", current_dir.display()));
-                    if ui.button("📁 Alterar pasta dos cadernos...").clicked() {
-                        if let Some(folder) = rfd::FileDialog::new()
-                            .set_title("Escolher pasta dos cadernos")
-                            .set_directory(&current_dir)
-                            .pick_folder()
-                        {
-                            let mut cfg = AppConfig::load();
-                            cfg.notebooks_dir = Some(folder);
-                            match cfg.save() {
-                                Ok(()) => {
-                                    self.reload_library_from_config();
-                                    ui.close_menu();
-                                }
-                                Err(err) => {
-                                    self.settings_error =
-                                        Some(format!("Falha ao guardar configuração: {err:?}"));
-                                }
-                            }
+                    if ui
+                        .add_enabled(
+                            can_transform,
+                            egui::Button::new(format!("⟲ {}", strings.transform())),
+                        )
+                        .clicked()
+                    {
+                        if let Some(vm) = self.active_notebook.as_ref() {
+                            let page = self
+                                .last_focused_page
+                                .unwrap_or_else(|| vm.active_spread().0);
+                            self.start_transform_on_page(page);
                         }
-                    }
-                    if let Some(err) = &self.settings_error {
-                        ui.colored_label(egui::Color32::from_rgb(235, 120, 120), err);
-                    }
-                    ui.separator();
-                    if ui.button("🔄 Procurar atualizações").clicked() {
-                        self.updater.start_check();
                         ui.close_menu();
                     }
-                    ui.weak(format!("Versão atual: v{}", current_app_version()));
+                    if self.active_notebook.is_some() {
+                        if ui
+                            .button(format!("🖼 {}", strings.insert_image()))
+                            .clicked()
+                        {
+                            self.insert_image_requested = true;
+                            ui.close_menu();
+                        }
+                    }
                 });
+
+                if ui.button(strings.menu_settings()).clicked() {
+                    self.settings_open = true;
+                }
+                if ui.button(strings.menu_help()).clicked() {
+                    self.help_open = true;
+                }
             });
         });
 
@@ -459,15 +698,284 @@ impl CadernoApp {
             _ => {}
         }
     }
+
+    fn draw_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let strings = Strings::new(self.language);
+        let mut open = self.settings_open;
+        let mut changed = false;
+
+        egui::Window::new(strings.menu_settings())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(strings.language_label());
+                    egui::ComboBox::from_id_salt("settings_lang_combo")
+                        .selected_text(Strings::language_name(self.language))
+                        .show_ui(ui, |ui| {
+                            for lang in [Language::Pt, Language::En, Language::Es] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.language,
+                                        lang,
+                                        Strings::language_name(lang),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.label("Tema de cores do caderno:");
+                    egui::ComboBox::from_id_salt("settings_paper_theme")
+                        .selected_text(strings.paper_theme_name(self.paper_theme))
+                        .show_ui(ui, |ui| {
+                            for theme in [
+                                PaperTheme::ClassicPaper,
+                                PaperTheme::WarmSepia,
+                                PaperTheme::DarkSlate,
+                                PaperTheme::Midnight,
+                                PaperTheme::Forest,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.paper_theme,
+                                        theme,
+                                        strings.paper_theme_name(theme),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.weak("O tema da janela e dos menus segue automaticamente o modo do sistema.");
+                ui.horizontal(|ui| {
+                    ui.label(strings.shelf_appearance());
+                    egui::ComboBox::from_id_salt("settings_shelf_theme")
+                        .selected_text(strings.shelf_theme_name(self.shelf_theme))
+                        .show_ui(ui, |ui| {
+                            for theme in [
+                                ShelfTheme::ClassicWood,
+                                ShelfTheme::DarkWalnut,
+                                ShelfTheme::LightOak,
+                                ShelfTheme::Slate,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.shelf_theme,
+                                        theme,
+                                        strings.shelf_theme_name(theme),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                if ui
+                    .checkbox(&mut self.fullscreen, "Ecrã inteiro (F11)")
+                    .changed()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Visualização de páginas:");
+                    ui.selectable_value(&mut self.view_pref, PageViewPreference::Auto, "Auto");
+                    ui.selectable_value(&mut self.view_pref, PageViewPreference::Double, "Dupla");
+                    ui.selectable_value(&mut self.view_pref, PageViewPreference::Single, "Única");
+                });
+                ui.checkbox(
+                    &mut self.book_open_animation_enabled,
+                    "Animar abrir/fechar caderno",
+                );
+                ui.separator();
+
+                if ui
+                    .checkbox(&mut self.autosave_enabled, strings.autosave())
+                    .changed()
+                {
+                    changed = true;
+                }
+                let current_dir = JsonFileNotebookStore::configured_data_dir();
+                ui.label(format!("Pasta dos cadernos: {}", current_dir.display()));
+                if ui.button("📁 Alterar pasta dos cadernos...").clicked() {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Escolher pasta dos cadernos")
+                        .set_directory(&current_dir)
+                        .pick_folder()
+                    {
+                        let mut cfg = AppConfig::load();
+                        cfg.notebooks_dir = Some(folder);
+                        match cfg.save() {
+                            Ok(()) => self.reload_library_from_config(),
+                            Err(err) => {
+                                self.settings_error =
+                                    Some(format!("Falha ao guardar configuração: {err:?}"));
+                            }
+                        }
+                    }
+                }
+                if let Some(err) = &self.settings_error {
+                    ui.colored_label(egui::Color32::from_rgb(235, 120, 120), err);
+                }
+                ui.separator();
+                if ui.button("🔄 Procurar atualizações").clicked() {
+                    self.updater.start_check();
+                }
+                ui.weak(format!("Versão atual: v{}", current_app_version()));
+                ui.add_space(6.0);
+                if ui.button(strings.close()).clicked() {
+                    self.settings_open = false;
+                }
+            });
+
+        if changed {
+            self.persist_config();
+        }
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
+    fn draw_help_modal(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let strings = Strings::new(self.language);
+        let mut open = self.help_open;
+        egui::Window::new(strings.menu_help())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                ui.heading("Guia rápido — Caderno Digital");
+                ui.separator();
+                ui.strong("Atalhos de teclado:");
+                ui.label("• C — Caneta  |  H — Marcador  |  B — Borracha");
+                ui.label("• T — Texto   |  F — Formas    |  S / L / M — Seleção / Laço / Mover");
+                ui.label("• Ctrl+S — Guardar  |  Ctrl+Z / Ctrl+Shift+Z — Desfazer / Refazer");
+                ui.label("• Ctrl+A — Selecionar tudo  |  Ctrl+T — Transformar (mover, escalar, rodar)");
+                ui.label("• Ctrl+V — Colar imagem do clipboard  |  Del — Apagar seleção");
+                ui.label("• ← / → — Mudar de páginas  |  Esc — Fechar caixa de texto / cancelar");
+                ui.label("• F11 — Alternar ecrã inteiro");
+                ui.separator();
+                ui.strong("Dicas úteis:");
+                ui.label("• Clique com o botão direito numa página para abrir o menu rápido.");
+                ui.label("• Na ferramenta Tabela, arraste para criar e depois arraste as divisórias.");
+                ui.label("• Links (https://...) dentro de blocos de texto são abertos no navegador.");
+                ui.label("• Em janela estreita (split screen), o modo página única ativa-se automaticamente.");
+                ui.add_space(6.0);
+                if ui.button(strings.close()).clicked() {
+                    self.help_open = false;
+                }
+            });
+        if !open {
+            self.help_open = false;
+        }
+    }
 }
 
 impl eframe::App for CadernoApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Garante que o Windows realmente maximiza a janela após a criação do HWND
+        // (evita o bug do winit em que o ícone aparece maximizado mas o tamanho fica em janela).
+        if self.startup_maximize_pending {
+            self.startup_maximize_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+
+        // O modo de cor da janela segue automaticamente o tema do sistema operativo (Windows/macOS/Linux).
+        let system_is_dark = match ctx.system_theme() {
+            Some(egui::Theme::Dark) => true,
+            Some(egui::Theme::Light) => false,
+            None => false,
+        };
+        ctx.set_visuals(if system_is_dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        });
+
         self.updater.poll();
         self.handle_keyboard_shortcuts(ctx);
+
+        // Autosave configurável com período de inatividade + repaint para indicadores.
+        let mut autosave_err: Option<String> = None;
+        if let Some(vm) = self.active_notebook.as_mut() {
+            if self.autosave_enabled && vm.should_autosave(Instant::now(), AUTOSAVE_IDLE) {
+                if let Err(err) = vm.dispatch(NotebookCommand::AutoSave) {
+                    autosave_err = Some(format!("Falha no autosave: {err:?}"));
+                }
+            }
+            if vm.has_unsaved_changes() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            if vm.save_feedback_active() {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+        }
+        if let Some(err) = autosave_err {
+            self.settings_error = Some(err);
+        }
+
+        if self.pdf_export_requested {
+            self.pdf_export_requested = false;
+            self.open_pdf_export_modal();
+        }
+        if self.insert_image_requested {
+            self.insert_image_requested = false;
+            if let Some(vm) = self.active_notebook.as_ref() {
+                let page = self
+                    .last_focused_page
+                    .unwrap_or_else(|| vm.active_spread().0);
+                self.insert_image_from_file(page);
+            }
+        }
+        if self.start_transform_requested {
+            self.start_transform_requested = false;
+            if let Some(vm) = self.active_notebook.as_ref() {
+                let page = self
+                    .last_focused_page
+                    .unwrap_or_else(|| vm.active_spread().0);
+                self.start_transform_on_page(page);
+            }
+        }
+
+        // Título da janela com indicador de alterações por guardar.
+        let desired_title = match self.active_notebook.as_ref() {
+            Some(vm) => format!(
+                "{}{} — Caderno Digital",
+                vm.notebook().title,
+                if vm.has_unsaved_changes() { " ●" } else { "" }
+            ),
+            None => "Caderno Digital".to_string(),
+        };
+        if desired_title != self.last_window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title.clone()));
+            self.last_window_title = desired_title;
+        }
+
         self.draw_top_menu_bar(ctx);
+        self.draw_settings_modal(ctx);
+        self.draw_help_modal(ctx);
         draw_cover_editor_modal(ctx, &mut self.library, &mut self.cover_draft);
         draw_info_modal(ctx, &mut self.library, &mut self.info_modal);
+        draw_pdf_export_modal(ctx, &mut self.pdf_modal);
+
+        let strings = Strings::new(self.language);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.active_notebook.is_some() {
@@ -477,19 +985,31 @@ impl eframe::App for CadernoApp {
                     active_notebook: &mut self.active_notebook,
                     active_stroke: &mut self.active_stroke,
                     active_shape: &mut self.active_shape,
+                    active_table: &mut self.active_table,
+                    active_table_divider: &mut self.active_table_divider,
+                    active_image_resize: &mut self.active_image_resize,
+                    active_transform: &mut self.active_transform,
                     active_sel_drag: &mut self.active_sel_drag,
                     active_move_drag: &mut self.active_move_drag,
                     active_text_transform: &mut self.active_text_transform,
                     inline_edit: &mut self.inline_edit,
                     last_focused_page: &mut self.last_focused_page,
+                    single_page_cursor: &mut self.single_page_cursor,
                     opening_origin_rect: &mut self.opening_origin_rect,
+                    image_textures: &mut self.image_textures,
+                    dark_mode: self.paper_theme.is_dark(),
                     ribbon: RibbonState {
                         active_tab: &mut self.active_tab,
                         pen_color: &mut self.pen_color,
                         pen_width: &mut self.pen_width,
+                        highlighter_color: &mut self.highlighter_color,
+                        highlighter_width: &mut self.highlighter_width,
                         eraser_radius: &mut self.eraser_radius,
                         eraser_mode: &mut self.eraser_mode,
                         shape_kind: &mut self.shape_kind,
+                        shape_filled: &mut self.shape_filled,
+                        table_rows: &mut self.table_rows,
+                        table_cols: &mut self.table_cols,
                         system_fonts: &self.system_fonts,
                         selected_font: &mut self.selected_font,
                         selected_text_size: &mut self.selected_text_size,
@@ -499,30 +1019,53 @@ impl eframe::App for CadernoApp {
                         page_jump_input: &mut self.page_jump_input,
                         last_focused_page: last_focused,
                         active_inline_edit: active_inline,
+                        open_pdf_export: &mut self.pdf_export_requested,
+                        insert_image_requested: &mut self.insert_image_requested,
+                        start_transform_requested: &mut self.start_transform_requested,
+                        view_pref: &mut self.view_pref,
+                        strings,
+                        tool_switched: &mut self.tool_switched,
                     },
                 };
                 let paper_cache = &mut self.paper_texture_cache;
-                let mut get_tex = |ctx: &egui::Context, paper: &PaperStyle| -> egui::TextureHandle {
-                    let base = paper.effective_base_color();
-                    let q_noise = (paper.paper_noise.clamp(0.0, 1.0) * 50.0).round() as u8;
-                    let key = (base.r, base.g, base.b, q_noise);
-                    if let Some((cached_key, tex)) = paper_cache.as_ref() {
-                        if *cached_key == key {
-                            return tex.clone();
+                let paper_theme = self.paper_theme;
+                let mut get_tex =
+                    |ctx: &egui::Context, paper: &PaperStyle, dark: bool| -> egui::TextureHandle {
+                        let base = match paper_theme {
+                            PaperTheme::ClassicPaper => paper.effective_base_color_for_theme(false),
+                            PaperTheme::WarmSepia => ColorRgba::rgb(236, 220, 190),
+                            PaperTheme::DarkSlate => ColorRgba::rgb(42, 46, 54),
+                            PaperTheme::Midnight => ColorRgba::rgb(26, 30, 42),
+                            PaperTheme::Forest => ColorRgba::rgb(30, 42, 36),
+                        };
+                        let _ = dark;
+                        let q_noise = (paper.paper_noise.clamp(0.0, 1.0) * 50.0).round() as u8;
+                        let key = (base.r, base.g, base.b, q_noise);
+                        if let Some((cached_key, tex)) = paper_cache.as_ref() {
+                            if *cached_key == key {
+                                return tex.clone();
+                            }
                         }
-                    }
-                    let img = generate_paper_texture_image(base, paper.paper_noise);
-                    let tex = ctx.load_texture(
-                        "procedural_paper_texture",
-                        img,
-                        egui::TextureOptions::LINEAR_REPEAT,
-                    );
-                    *paper_cache = Some((key, tex.clone()));
-                    tex
-                };
+                        let img = generate_paper_texture_image(base, paper.paper_noise);
+                        let tex = ctx.load_texture(
+                            "procedural_paper_texture",
+                            img,
+                            egui::TextureOptions::LINEAR_REPEAT,
+                        );
+                        *paper_cache = Some((key, tex.clone()));
+                        tex
+                    };
                 let res = draw_notebook_view(ctx, ui, &mut view, &mut get_tex);
                 if let Some(closed) = res.closed_notebook {
                     self.library.sync_notebook(closed);
+                }
+                match res.context_action {
+                    PageContextAction::None => {}
+                    PageContextAction::InsertImageFile(p) => self.insert_image_from_file(p),
+                    PageContextAction::PasteImageClipboard(p) => {
+                        self.insert_image_from_clipboard(p)
+                    }
+                    PageContextAction::StartTransform(p) => self.start_transform_on_page(p),
                 }
                 if res.trigger_close {
                     self.request_close_notebook();
@@ -533,6 +1076,9 @@ impl eframe::App for CadernoApp {
                     cover_draft: &mut self.cover_draft,
                     info_modal: &mut self.info_modal,
                     cover_textures: &mut self.cover_textures,
+                    notice: &mut self.bookshelf_notice,
+                    shelf_theme: self.shelf_theme,
+                    strings,
                 };
                 if let BookshelfAction::OpenNotebook { id, origin_rect } =
                     draw_bookshelf(ctx, ui, &mut state, &mut Self::load_cover_texture)
@@ -543,6 +1089,7 @@ impl eframe::App for CadernoApp {
                     {
                         self.page_jump_input = vm.notebook().last_edited_page.get().to_string();
                         self.last_focused_page = Some(vm.active_spread().0);
+                        self.single_page_cursor = vm.notebook().last_edited_page;
                         self.opening_origin_rect = Some(origin_rect);
                         self.active_notebook = Some(vm);
                     }
@@ -555,7 +1102,7 @@ impl eframe::App for CadernoApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book_renderer::to_egui_color;
+    use crate::book_renderer::{split_text_with_urls, to_egui_color};
     use crate::cover_editor::CoverKindChoice;
     use core_model::{Stroke, StrokeId};
 
@@ -565,11 +1112,13 @@ mod tests {
     }
 
     #[test]
-    fn app_initializes_with_bookshelf_and_converts_colors() {
+    fn app_initializes_with_bookshelf_and_defaults() {
         let ctx = egui::Context::default();
         let app = test_app(&ctx);
         assert!(app.active_notebook.is_none());
         assert_eq!(app.library.summaries().len(), 2);
+        assert_eq!(app.eraser_mode, EraserMode::Area);
+        assert!(!app.fullscreen);
 
         let converted = to_egui_color(ColorRgba::rgba(10, 20, 30, 40));
         assert_eq!(
@@ -602,6 +1151,8 @@ mod tests {
             color: ColorRgba::rgb(255, 255, 255),
             width: 2.0,
             smooth: true,
+            is_highlighter: false,
+            filled: false,
             points: vec![StrokePoint {
                 x: 10.0,
                 y: 10.0,
@@ -615,6 +1166,24 @@ mod tests {
 
         draft.kind = CoverKindChoice::Image;
         draft.image_path = "C:\\temp\\capa.png".to_string();
-        assert!(matches!(draft.build_cover_style(), CoverStyle::Image { .. }));
+        assert!(matches!(
+            draft.build_cover_style(),
+            CoverStyle::Image { .. }
+        ));
+    }
+
+    #[test]
+    fn split_text_with_urls_detects_external_links() {
+        let parts = split_text_with_urls("Ver https://example.com e www.rust-lang.org agora.");
+        assert_eq!(
+            parts,
+            vec![
+                ("Ver ", false),
+                ("https://example.com", true),
+                (" e ", false),
+                ("www.rust-lang.org", true),
+                (" agora.", false),
+            ]
+        );
     }
 }

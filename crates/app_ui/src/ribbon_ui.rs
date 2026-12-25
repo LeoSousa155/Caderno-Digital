@@ -3,7 +3,9 @@ use core_vm::{EraserMode, NotebookCommand, NotebookViewModel, ShapeKind, ToolKin
 use eframe::egui;
 
 use crate::book_renderer::to_egui_color;
-use crate::cover_editor::{pattern_label, ALL_PAPER_PATTERNS};
+use crate::cover_editor::ALL_PAPER_PATTERNS;
+use crate::i18n::Strings;
+use crate::icons::{ToolIcon, tool_icon_button};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RibbonTab {
@@ -13,13 +15,25 @@ pub enum RibbonTab {
     Navigation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageViewPreference {
+    Auto,
+    Double,
+    Single,
+}
+
 pub struct RibbonState<'a> {
     pub active_tab: &'a mut RibbonTab,
     pub pen_color: &'a mut ColorRgba,
     pub pen_width: &'a mut f32,
+    pub highlighter_color: &'a mut ColorRgba,
+    pub highlighter_width: &'a mut f32,
     pub eraser_radius: &'a mut f32,
     pub eraser_mode: &'a mut EraserMode,
     pub shape_kind: &'a mut ShapeKind,
+    pub shape_filled: &'a mut bool,
+    pub table_rows: &'a mut usize,
+    pub table_cols: &'a mut usize,
     pub system_fonts: &'a [String],
     pub selected_font: &'a mut String,
     pub selected_text_size: &'a mut f32,
@@ -29,6 +43,12 @@ pub struct RibbonState<'a> {
     pub page_jump_input: &'a mut String,
     pub last_focused_page: Option<PageNumber>,
     pub active_inline_edit: Option<(PageNumber, TextBlockId)>,
+    pub open_pdf_export: &'a mut bool,
+    pub insert_image_requested: &'a mut bool,
+    pub start_transform_requested: &'a mut bool,
+    pub view_pref: &'a mut PageViewPreference,
+    pub strings: Strings,
+    pub tool_switched: &'a mut bool,
 }
 
 pub fn build_text_tool(
@@ -55,39 +75,103 @@ pub fn draw_tabbed_ribbon(
     state: &mut RibbonState<'_>,
 ) -> bool {
     let mut trigger_close = false;
+    let strings = state.strings;
 
-    ui.horizontal(|ui| {
-        if ui.button("← Estante").clicked() {
-            trigger_close = true;
-        }
-        ui.separator();
-        ui.strong(
-            egui::RichText::new(&vm.notebook().title)
-                .color(egui::Color32::from_rgb(245, 234, 214)),
-        );
-        ui.separator();
+    // Painel da ribbon com fundo escuro translúcido e visual de alto contraste
+    // (mantém abas "Escrita", "Seleção", "Papel & Visual", "Páginas" e todos os ícones
+    // perfeitamente legíveis mesmo quando a aplicação está em modo claro).
+    egui::Frame::NONE
+        .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 18, 220))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(30)))
+        .show(ui, |ui| {
+            let mut ribbon_visuals = egui::Visuals::dark();
+            ribbon_visuals.override_text_color = Some(egui::Color32::from_rgb(244, 236, 222));
+            ribbon_visuals.selection.bg_fill = egui::Color32::from_rgb(56, 118, 204);
+            ribbon_visuals.selection.stroke =
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 255, 255));
+            *ui.visuals_mut() = ribbon_visuals;
 
-        ui.selectable_value(state.active_tab, RibbonTab::Write, "✏ Escrita");
-        ui.selectable_value(state.active_tab, RibbonTab::Selection, "⬚ Seleção");
-        ui.selectable_value(
-            state.active_tab,
-            RibbonTab::PaperVisual,
-            "📄 Papel & Visual",
-        );
-        ui.selectable_value(state.active_tab, RibbonTab::Navigation, "📖 Páginas");
-    });
+            ui.horizontal(|ui| {
+                if ui.button(strings.back_to_shelf()).clicked() {
+                    trigger_close = true;
+                }
+                ui.separator();
+                let max_title_w = (ui.available_width() * 0.28).clamp(90.0, 260.0);
+                ui.add_sized(
+                    [max_title_w, 20.0],
+                    egui::Label::new(
+                        egui::RichText::new(&vm.notebook().title)
+                            .strong()
+                            .color(egui::Color32::from_rgb(248, 238, 218)),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&vm.notebook().title);
+                ui.separator();
 
-    egui::Frame::group(ui.style()).show(ui, |ui| match *state.active_tab {
-        RibbonTab::Write => draw_write_tab(ui, vm, state),
-        RibbonTab::Selection => draw_selection_tab(ui, vm, state),
-        RibbonTab::PaperVisual => draw_paper_tab(ui, vm),
-        RibbonTab::Navigation => draw_navigation_tab(ui, vm, state),
-    });
+                if ui
+                    .button(format!("💾 {}", strings.save()))
+                    .on_hover_text("Ctrl+S")
+                    .clicked()
+                {
+                    let _ = vm.dispatch(NotebookCommand::Save);
+                }
+                if vm.has_unsaved_changes() {
+                    ui.label(
+                        egui::RichText::new(strings.unsaved_changes())
+                            .small()
+                            .color(egui::Color32::from_rgb(245, 190, 95)),
+                    );
+                } else if vm.save_feedback_active() {
+                    ui.label(
+                        egui::RichText::new(strings.saved_short())
+                            .small()
+                            .strong()
+                            .color(egui::Color32::from_rgb(105, 215, 135)),
+                    );
+                }
+                ui.separator();
+
+                ui.selectable_value(state.active_tab, RibbonTab::Write, strings.tab_write());
+                ui.selectable_value(
+                    state.active_tab,
+                    RibbonTab::Selection,
+                    strings.tab_selection(),
+                );
+                ui.selectable_value(
+                    state.active_tab,
+                    RibbonTab::PaperVisual,
+                    strings.tab_paper(),
+                );
+                ui.selectable_value(
+                    state.active_tab,
+                    RibbonTab::Navigation,
+                    strings.tab_pages(),
+                );
+            });
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            match *state.active_tab {
+                RibbonTab::Write => draw_write_tab(ui, vm, state),
+                RibbonTab::Selection => draw_selection_tab(ui, vm, state),
+                RibbonTab::PaperVisual => draw_paper_tab(ui, vm, state),
+                RibbonTab::Navigation => draw_navigation_tab(ui, vm, state),
+            }
+        });
 
     trigger_close
 }
 
-fn draw_color_palette(ui: &mut egui::Ui, vm: &mut NotebookViewModel, pen_color: &mut ColorRgba) -> bool {
+fn draw_color_palette(
+    ui: &mut egui::Ui,
+    vm: &mut NotebookViewModel,
+    pen_color: &mut ColorRgba,
+) -> bool {
     let mut changed = false;
     let mut rgb = [pen_color.r, pen_color.g, pen_color.b];
     if ui.color_edit_button_srgb(&mut rgb).changed() {
@@ -126,42 +210,37 @@ fn draw_color_palette(ui: &mut egui::Ui, vm: &mut NotebookViewModel, pen_color: 
     changed
 }
 
-fn draw_write_tab(
-    ui: &mut egui::Ui,
-    vm: &mut NotebookViewModel,
-    state: &mut RibbonState<'_>,
-) {
+fn draw_write_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mut RibbonState<'_>) {
     ui.horizontal_wrapped(|ui| {
         let is_pen = matches!(vm.active_tool(), ToolKind::Pen { .. });
+        let is_highlighter = matches!(vm.active_tool(), ToolKind::Highlighter { .. });
         let is_eraser = matches!(vm.active_tool(), ToolKind::Eraser { .. });
         let is_text = matches!(vm.active_tool(), ToolKind::Text { .. });
         let is_shape = matches!(vm.active_tool(), ToolKind::Shape { .. });
+        let is_table = matches!(vm.active_tool(), ToolKind::Table { .. });
 
-        if ui
-            .selectable_label(is_pen, "✏")
-            .on_hover_text("Caneta (C)")
-            .clicked()
-        {
+        if tool_icon_button(ui, is_pen, ToolIcon::Pen, "Caneta (C)").clicked() {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Pen {
                 color: *state.pen_color,
                 width: *state.pen_width,
             }));
+            *state.tool_switched = true;
         }
-        if ui
-            .selectable_label(is_eraser, "🧹")
-            .on_hover_text("Borracha (B)")
-            .clicked()
-        {
+        if tool_icon_button(ui, is_highlighter, ToolIcon::Highlighter, "Marcador (H)").clicked() {
+            let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Highlighter {
+                color: *state.highlighter_color,
+                width: *state.highlighter_width,
+            }));
+            *state.tool_switched = true;
+        }
+        if tool_icon_button(ui, is_eraser, ToolIcon::Eraser, "Borracha (B)").clicked() {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Eraser {
                 radius: *state.eraser_radius,
                 mode: *state.eraser_mode,
             }));
+            *state.tool_switched = true;
         }
-        if ui
-            .selectable_label(is_text, "🔤")
-            .on_hover_text("Texto (T)")
-            .clicked()
-        {
+        if tool_icon_button(ui, is_text, ToolIcon::Text, "Texto (T)").clicked() {
             let tool = build_text_tool(
                 *state.selected_text_size,
                 *state.pen_color,
@@ -172,16 +251,33 @@ fn draw_write_tab(
             );
             let _ = vm.dispatch(NotebookCommand::SelectTool(tool));
         }
-        if ui
-            .selectable_label(is_shape, "📐")
-            .on_hover_text("Formas Geométricas (F)")
-            .clicked()
+        if tool_icon_button(
+            ui,
+            is_shape,
+            ToolIcon::Shapes,
+            "Formas Geométricas (F)",
+        )
+        .clicked()
         {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Shape {
                 kind: *state.shape_kind,
                 color: *state.pen_color,
                 width: *state.pen_width,
+                filled: *state.shape_filled,
             }));
+            *state.tool_switched = true;
+        }
+        if tool_icon_button(ui, is_table, ToolIcon::Table, "Tabela Automática").clicked() {
+            let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Table {
+                rows: *state.table_rows,
+                cols: *state.table_cols,
+                color: *state.pen_color,
+                stroke_width: 1.4,
+            }));
+            *state.tool_switched = true;
+        }
+        if tool_icon_button(ui, false, ToolIcon::Image, state.strings.insert_image()).clicked() {
+            *state.insert_image_requested = true;
         }
 
         ui.separator();
@@ -203,13 +299,50 @@ fn draw_write_tab(
                     width: *state.pen_width,
                 }));
             }
+        } else if is_highlighter {
+            if ui
+                .add(egui::Slider::new(state.highlighter_width, 8.0..=36.0).text("Largura"))
+                .changed()
+            {
+                let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Highlighter {
+                    color: *state.highlighter_color,
+                    width: *state.highlighter_width,
+                }));
+            }
+            ui.separator();
+            for preset in [
+                ColorRgba::rgba(255, 238, 88, 95),
+                ColorRgba::rgba(130, 235, 130, 95),
+                ColorRgba::rgba(120, 210, 255, 95),
+                ColorRgba::rgba(255, 165, 200, 95),
+                ColorRgba::rgba(255, 196, 110, 95),
+            ] {
+                let (sr, resp) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                ui.painter().circle_filled(
+                    sr.center(),
+                    8.0,
+                    egui::Color32::from_rgb(preset.r, preset.g, preset.b),
+                );
+                if *state.highlighter_color == preset {
+                    ui.painter().circle_stroke(
+                        sr.center(),
+                        9.5,
+                        egui::Stroke::new(1.5, egui::Color32::WHITE),
+                    );
+                }
+                if resp.clicked() {
+                    *state.highlighter_color = preset;
+                    let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Highlighter {
+                        color: preset,
+                        width: *state.highlighter_width,
+                    }));
+                }
+            }
         } else if is_eraser {
             let mut changed = false;
             if ui
-                .add(
-                    egui::Slider::new(state.eraser_radius, 6.0..=36.0)
-                        .text("Tamanho"),
-                )
+                .add(egui::Slider::new(state.eraser_radius, 6.0..=36.0).text("Tamanho"))
                 .changed()
             {
                 changed = true;
@@ -217,13 +350,13 @@ fn draw_write_tab(
             ui.separator();
             ui.label("Modo:");
             if ui
-                .selectable_value(state.eraser_mode, EraserMode::WholeStroke, "Apagar traço")
+                .selectable_value(state.eraser_mode, EraserMode::Area, "Apagar área")
                 .changed()
             {
                 changed = true;
             }
             if ui
-                .selectable_value(state.eraser_mode, EraserMode::Area, "Apagar área")
+                .selectable_value(state.eraser_mode, EraserMode::WholeStroke, "Apagar traço")
                 .changed()
             {
                 changed = true;
@@ -248,6 +381,19 @@ fn draw_write_tab(
             }
             ui.separator();
             if ui
+                .selectable_value(state.shape_filled, false, "Contorno")
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .selectable_value(state.shape_filled, true, "Preenchida")
+                .changed()
+            {
+                changed = true;
+            }
+            ui.separator();
+            if ui
                 .add(egui::Slider::new(state.pen_width, 1.0..=8.0).text("Espessura"))
                 .changed()
             {
@@ -261,8 +407,35 @@ fn draw_write_tab(
                     kind: *state.shape_kind,
                     color: *state.pen_color,
                     width: *state.pen_width,
+                    filled: *state.shape_filled,
                 }));
             }
+        } else if is_table {
+            let mut changed = false;
+            if ui
+                .add(egui::DragValue::new(state.table_rows).range(1..=12).prefix("Linhas: "))
+                .changed()
+            {
+                changed = true;
+            }
+            if ui
+                .add(egui::DragValue::new(state.table_cols).range(1..=12).prefix("Colunas: "))
+                .changed()
+            {
+                changed = true;
+            }
+            if draw_color_palette(ui, vm, state.pen_color) {
+                changed = true;
+            }
+            if changed {
+                let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Table {
+                    rows: *state.table_rows,
+                    cols: *state.table_cols,
+                    color: *state.pen_color,
+                    stroke_width: 1.4,
+                }));
+            }
+            ui.weak("Arraste na folha para criar a tabela; depois arraste as divisórias para redimensionar.");
         } else if is_text {
             let mut changed = false;
             egui::ComboBox::from_id_salt("sys_font_picker")
@@ -296,10 +469,7 @@ fn draw_write_tab(
                 changed = true;
             }
             if ui
-                .toggle_value(
-                    state.text_underline,
-                    egui::RichText::new("U").underline(),
-                )
+                .toggle_value(state.text_underline, egui::RichText::new("U").underline())
                 .on_hover_text("Sublinhado")
                 .changed()
             {
@@ -326,7 +496,6 @@ fn draw_write_tab(
                 );
                 let _ = vm.dispatch(NotebookCommand::SelectTool(tool));
 
-                // Atualiza em tempo real o bloco de texto selecionado ou em edição
                 if let Some((edit_page, edit_id)) = state.active_inline_edit {
                     let _ = vm.dispatch(NotebookCommand::UpdateTextBoxStyle {
                         page: edit_page,
@@ -359,14 +528,14 @@ fn draw_write_tab(
         ui.separator();
         if ui
             .add_enabled(vm.can_undo(), egui::Button::new("↩"))
-            .on_hover_text("Desfazer (Ctrl+Z)")
+            .on_hover_text(state.strings.undo())
             .clicked()
         {
             let _ = vm.dispatch(NotebookCommand::Undo);
         }
         if ui
             .add_enabled(vm.can_redo(), egui::Button::new("↪"))
-            .on_hover_text("Refazer (Ctrl+Shift+Z)")
+            .on_hover_text(state.strings.redo())
             .clicked()
         {
             let _ = vm.dispatch(NotebookCommand::Redo);
@@ -374,35 +543,24 @@ fn draw_write_tab(
     });
 }
 
-fn draw_selection_tab(
-    ui: &mut egui::Ui,
-    vm: &mut NotebookViewModel,
-    state: &RibbonState<'_>,
-) {
+fn draw_selection_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mut RibbonState<'_>) {
     ui.horizontal_wrapped(|ui| {
         let is_rect = matches!(vm.active_tool(), ToolKind::RectSelect);
         let is_lasso = matches!(vm.active_tool(), ToolKind::LassoSelect);
         let is_move = matches!(vm.active_tool(), ToolKind::Move);
-        if ui
-            .selectable_label(is_rect, "▭ Retângulo")
-            .on_hover_text("Seleção por Retângulo (S)")
+        if tool_icon_button(ui, is_rect, ToolIcon::RectSelect, "Seleção por Retângulo (S)")
             .clicked()
         {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::RectSelect));
+            *state.tool_switched = true;
         }
-        if ui
-            .selectable_label(is_lasso, "〰 Laço")
-            .on_hover_text("Seleção por Laço (L)")
-            .clicked()
-        {
+        if tool_icon_button(ui, is_lasso, ToolIcon::Lasso, "Seleção por Laço (L)").clicked() {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::LassoSelect));
+            *state.tool_switched = true;
         }
-        if ui
-            .selectable_label(is_move, "✋ Mover")
-            .on_hover_text("Mover elementos selecionados (M)")
-            .clicked()
-        {
+        if tool_icon_button(ui, is_move, ToolIcon::Move, "Mover elementos (M)").clicked() {
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Move));
+            *state.tool_switched = true;
         }
         ui.separator();
         if ui.button("Selecionar Tudo (Ctrl+A)").clicked() {
@@ -410,6 +568,15 @@ fn draw_selection_tab(
                 .last_focused_page
                 .unwrap_or_else(|| vm.active_spread().0);
             let _ = vm.dispatch(NotebookCommand::SelectAllOnPage(target));
+        }
+        if ui
+            .add_enabled(
+                !vm.selection().is_empty(),
+                egui::Button::new(format!("⟲ {}", state.strings.transform())),
+            )
+            .clicked()
+        {
+            *state.start_transform_requested = true;
         }
         if ui
             .add_enabled(
@@ -429,16 +596,16 @@ fn draw_selection_tab(
     });
 }
 
-fn draw_paper_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel) {
+fn draw_paper_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mut RibbonState<'_>) {
     ui.horizontal_wrapped(|ui| {
         let mut pat = vm.notebook().paper_style.pattern;
         ui.label("Papel:");
         egui::ComboBox::from_id_salt("open_nb_pattern")
-            .selected_text(pattern_label(pat))
+            .selected_text(state.strings.pattern_label(pat))
             .show_ui(ui, |ui| {
                 for option in ALL_PAPER_PATTERNS {
                     if ui
-                        .selectable_value(&mut pat, option, pattern_label(option))
+                        .selectable_value(&mut pat, option, state.strings.pattern_label(option))
                         .changed()
                     {
                         let _ = vm.dispatch(NotebookCommand::SetPaperPattern(pat));
@@ -494,20 +661,18 @@ fn draw_paper_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel) {
 
         ui.separator();
         let mut turn_anim = vm.page_turn_animation_enabled();
-        if ui
-            .checkbox(&mut turn_anim, "Animar viragem")
-            .changed()
-        {
+        if ui.checkbox(&mut turn_anim, "Animar viragem").changed() {
             let _ = vm.dispatch(NotebookCommand::SetPageTurnAnimation(turn_anim));
         }
+        ui.separator();
+        ui.label("Vista:");
+        ui.selectable_value(state.view_pref, PageViewPreference::Auto, "Auto");
+        ui.selectable_value(state.view_pref, PageViewPreference::Double, "Dupla");
+        ui.selectable_value(state.view_pref, PageViewPreference::Single, "Única");
     });
 }
 
-fn draw_navigation_tab(
-    ui: &mut egui::Ui,
-    vm: &mut NotebookViewModel,
-    state: &mut RibbonState<'_>,
-) {
+fn draw_navigation_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mut RibbonState<'_>) {
     ui.horizontal_wrapped(|ui| {
         let (left_num, right_num) = vm.active_spread();
         ui.label(format!("Páginas {} – {}", left_num.get(), right_num.get()));
@@ -520,6 +685,13 @@ fn draw_navigation_tab(
                     let _ = vm.dispatch(NotebookCommand::JumpToPage(p));
                 }
             }
+        }
+        ui.separator();
+        if ui
+            .button(format!("📄 {}", state.strings.export_pdf()))
+            .clicked()
+        {
+            *state.open_pdf_export = true;
         }
     });
 }

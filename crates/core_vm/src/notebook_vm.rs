@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use core_model::{
-    ColorRgba, ModelError, Notebook, NotebookStore, PageNumber, PaperPattern, Stroke, StrokeId,
-    StrokePoint, TextBlock, TextBlockId,
+    ColorRgba, ImageId, ModelError, Notebook, NotebookStore, PageImage, PageNumber, PaperPattern,
+    Stroke, StrokeId, StrokePoint, TableElement, TableId, TextBlock, TextBlockId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,13 +17,17 @@ pub enum PageTurnDirection {
 pub enum BookAnimationState {
     Closed,
     /// Traz o caderno da estante à frente (progress: 0.0 -> 1.0).
-    Opening { progress: f32 },
+    Opening {
+        progress: f32,
+    },
     Open,
     TurningPage {
         direction: PageTurnDirection,
         progress: f32,
     },
-    Closing { progress: f32 },
+    Closing {
+        progress: f32,
+    },
 }
 
 /// Modo de funcionamento da borracha.
@@ -46,8 +51,18 @@ pub enum ShapeKind {
 /// Ferramentas de escrita e seleção suportadas.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolKind {
-    Pen { color: ColorRgba, width: f32 },
-    Eraser { radius: f32, mode: EraserMode },
+    Pen {
+        color: ColorRgba,
+        width: f32,
+    },
+    Highlighter {
+        color: ColorRgba,
+        width: f32,
+    },
+    Eraser {
+        radius: f32,
+        mode: EraserMode,
+    },
     Text {
         font_size: f32,
         color: ColorRgba,
@@ -60,6 +75,13 @@ pub enum ToolKind {
         kind: ShapeKind,
         color: ColorRgba,
         width: f32,
+        filled: bool,
+    },
+    Table {
+        rows: usize,
+        cols: usize,
+        color: ColorRgba,
+        stroke_width: f32,
     },
     RectSelect,
     LassoSelect,
@@ -81,24 +103,33 @@ pub struct SelectionState {
     pub page: Option<PageNumber>,
     pub strokes: Vec<StrokeId>,
     pub texts: Vec<TextBlockId>,
+    pub tables: Vec<TableId>,
+    pub images: Vec<ImageId>,
 }
 
 impl SelectionState {
     pub fn is_empty(&self) -> bool {
-        self.strokes.is_empty() && self.texts.is_empty()
+        self.strokes.is_empty()
+            && self.texts.is_empty()
+            && self.tables.is_empty()
+            && self.images.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.page = None;
         self.strokes.clear();
         self.texts.clear();
+        self.tables.clear();
+        self.images.clear();
     }
 }
 
 /// Comandos/intenções enviados pela View para o `NotebookViewModel`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotebookCommand {
-    AdvanceAnimation { delta_progress: f32 },
+    AdvanceAnimation {
+        delta_progress: f32,
+    },
     NextSpread,
     PreviousSpread,
     JumpToPage(PageNumber),
@@ -164,6 +195,60 @@ pub enum NotebookCommand {
     },
     DeleteSelection,
     ClearSelection,
+    DeleteTextBox {
+        page: PageNumber,
+        id: TextBlockId,
+    },
+    RemoveEmptyTextBoxes(PageNumber),
+    AddTable {
+        page: PageNumber,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        rows: usize,
+        cols: usize,
+        color: ColorRgba,
+        stroke_width: f32,
+    },
+    ResizeTableDivider {
+        page: PageNumber,
+        id: TableId,
+        is_col: bool,
+        index: usize,
+        delta: f32,
+    },
+    AddImage {
+        page: PageNumber,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        png_bytes: Vec<u8>,
+    },
+    TransformImage {
+        page: PageNumber,
+        id: ImageId,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        rotation_rad: f32,
+    },
+    SelectImage {
+        page: PageNumber,
+        id: ImageId,
+    },
+    TransformSelection {
+        page: PageNumber,
+        center_x: f32,
+        center_y: f32,
+        dx: f32,
+        dy: f32,
+        scale_x: f32,
+        scale_y: f32,
+        angle_rad: f32,
+    },
     Undo,
     Redo,
     SetGhostingEnabled(bool),
@@ -178,17 +263,25 @@ pub enum NotebookCommand {
     AddFavoriteColor(ColorRgba),
     RemoveFavoriteColor(ColorRgba),
     Save,
+    /// Guarda sem apresentar feedback visual (usado pelo autosave).
+    AutoSave,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum EditAction {
-    AddStroke { page: PageNumber, stroke: Stroke },
+    AddStroke {
+        page: PageNumber,
+        stroke: Stroke,
+    },
     ReplaceStrokes {
         page: PageNumber,
         removed: Vec<Stroke>,
         added: Vec<Stroke>,
     },
-    AddTextBlock { page: PageNumber, block: TextBlock },
+    AddTextBlock {
+        page: PageNumber,
+        block: TextBlock,
+    },
     UpdateTextBlock {
         page: PageNumber,
         id: TextBlockId,
@@ -227,6 +320,8 @@ enum EditAction {
         page: PageNumber,
         strokes: Vec<StrokeId>,
         texts: Vec<TextBlockId>,
+        tables: Vec<TableId>,
+        images: Vec<ImageId>,
         dx: f32,
         dy: f32,
     },
@@ -234,7 +329,50 @@ enum EditAction {
         page: PageNumber,
         strokes: Vec<Stroke>,
         texts: Vec<TextBlock>,
+        tables: Vec<TableElement>,
+        images: Vec<PageImage>,
     },
+    AddTable {
+        page: PageNumber,
+        table: TableElement,
+    },
+    UpdateTableDims {
+        page: PageNumber,
+        id: TableId,
+        old_cols: Vec<f32>,
+        old_rows: Vec<f32>,
+        new_cols: Vec<f32>,
+        new_rows: Vec<f32>,
+    },
+    AddImage {
+        page: PageNumber,
+        image: PageImage,
+    },
+    TransformImage {
+        page: PageNumber,
+        id: ImageId,
+        old_rect: (f32, f32, f32, f32, f32),
+        new_rect: (f32, f32, f32, f32, f32),
+    },
+    ReplaceSelectedGeometry {
+        page: PageNumber,
+        old_strokes: Vec<Stroke>,
+        new_strokes: Vec<Stroke>,
+        old_texts: Vec<TextBlock>,
+        new_texts: Vec<TextBlock>,
+        old_images: Vec<PageImage>,
+        new_images: Vec<PageImage>,
+    },
+}
+
+/// Detecta se um traço corresponde à assinatura exata de uma seta gerada por `generate_shape_points`.
+pub fn is_arrow_stroke(stroke: &Stroke) -> bool {
+    if stroke.points.len() != 5 {
+        return false;
+    }
+    let tip = stroke.points[1];
+    let back_to_tip = stroke.points[3];
+    (tip.x - back_to_tip.x).abs() < 0.01 && (tip.y - back_to_tip.y).abs() < 0.01
 }
 
 /// Gera os pontos vetoriais de uma forma geométrica entre `start` e `end`.
@@ -243,7 +381,11 @@ pub fn generate_shape_points(
     start: (f32, f32),
     end: (f32, f32),
 ) -> Vec<StrokePoint> {
-    let pt = |x: f32, y: f32| StrokePoint { x, y, pressure: 1.0 };
+    let pt = |x: f32, y: f32| StrokePoint {
+        x,
+        y,
+        pressure: 1.0,
+    };
     match kind {
         ShapeKind::Line => vec![pt(start.0, start.1), pt(end.0, end.1)],
         ShapeKind::Rectangle => vec![
@@ -299,8 +441,8 @@ pub fn point_in_polygon(x: f32, y: f32, polygon: &[(f32, f32)]) -> bool {
     for i in 0..polygon.len() {
         let (xi, yi) = polygon[i];
         let (xj, yj) = polygon[j];
-        let intersects = ((yi > y) != (yj > y))
-            && (x < (xj - xi) * (y - yi) / ((yj - yi) + f32::EPSILON) + xi);
+        let intersects =
+            ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) + f32::EPSILON) + xi);
         if intersects {
             inside = !inside;
         }
@@ -364,6 +506,11 @@ pub struct NotebookViewModel {
     redo_stack: Vec<EditAction>,
     next_stroke_id: u64,
     next_text_id: u64,
+    next_table_id: u64,
+    next_image_id: u64,
+    dirty: bool,
+    dirty_since: Option<Instant>,
+    save_feedback_until: Option<Instant>,
 }
 
 impl NotebookViewModel {
@@ -392,6 +539,20 @@ impl NotebookViewModel {
             .max()
             .unwrap_or(0)
             + 1;
+        let next_table_id = notebook
+            .pages
+            .iter()
+            .flat_map(|p| p.layers.tables.iter().map(|t| t.id.0))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let next_image_id = notebook
+            .pages
+            .iter()
+            .flat_map(|p| p.layers.images.iter().map(|i| i.id.0))
+            .max()
+            .unwrap_or(0)
+            + 1;
 
         Self {
             notebook,
@@ -417,7 +578,52 @@ impl NotebookViewModel {
             redo_stack: Vec::new(),
             next_stroke_id,
             next_text_id,
+            next_table_id,
+            next_image_id,
+            dirty: false,
+            dirty_since: None,
+            save_feedback_until: None,
         }
+    }
+
+    /// Indica se existem alterações ainda não guardadas em disco.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.dirty
+    }
+
+    /// Tempo decorrido desde a última alteração, se houver alterações por guardar.
+    pub fn unsaved_duration(&self, now: Instant) -> Option<Duration> {
+        if self.dirty {
+            self.dirty_since
+                .map(|since| now.saturating_duration_since(since))
+        } else {
+            None
+        }
+    }
+
+    /// Verdadeiro quando há alterações por guardar e já passou o período de inatividade.
+    pub fn should_autosave(&self, now: Instant, idle: Duration) -> bool {
+        self.dirty
+            && self
+                .dirty_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= idle)
+    }
+
+    /// Verdadeiro durante a janela em que o feedback verde de "guardado" deve aparecer.
+    pub fn save_feedback_active(&self) -> bool {
+        self.save_feedback_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_since = Some(Instant::now());
+        self.save_feedback_until = None;
+    }
+
+    fn mark_clean(&mut self) {
+        self.dirty = false;
+        self.dirty_since = None;
     }
 
     pub fn notebook(&self) -> &Notebook {
@@ -505,27 +711,35 @@ impl NotebookViewModel {
                     return Ok(());
                 }
                 let smooth = !matches!(self.active_tool, ToolKind::Shape { .. });
-                let (color, width) = match &self.active_tool {
-                    ToolKind::Pen { color, width } | ToolKind::Shape { color, width, .. } => {
-                        (*color, *width)
-                    }
-                    _ => (ColorRgba::rgb(28, 42, 68), 2.2),
+                let (color, width, is_highlighter, filled) = match &self.active_tool {
+                    ToolKind::Pen { color, width } => (*color, *width, false, false),
+                    ToolKind::Highlighter { color, width } => (*color, *width, true, false),
+                    ToolKind::Shape {
+                        color,
+                        width,
+                        filled,
+                        ..
+                    } => (*color, *width, false, *filled),
+                    _ => (ColorRgba::rgb(28, 42, 68), 2.2, false, false),
                 };
                 let stroke = Stroke {
                     id: StrokeId(self.next_stroke_id),
                     color,
                     width,
                     smooth,
+                    is_highlighter,
+                    filled,
                     points,
                 };
                 self.next_stroke_id += 1;
                 self.apply_action(EditAction::AddStroke { page, stroke });
                 self.notebook.mark_page_edited(page);
+                self.mark_dirty();
             }
             NotebookCommand::EraseAt { page, x, y } => {
                 let (radius, mode) = match &self.active_tool {
                     ToolKind::Eraser { radius, mode } => (*radius, *mode),
-                    _ => (14.0, EraserMode::WholeStroke),
+                    _ => (14.0, EraserMode::Area),
                 };
                 let (removed, added) = match mode {
                     EraserMode::WholeStroke => {
@@ -541,6 +755,7 @@ impl NotebookViewModel {
                     });
                     self.redo_stack.clear();
                     self.notebook.mark_page_edited(page);
+                    self.mark_dirty();
                 }
             }
             NotebookCommand::AddTextBox {
@@ -588,8 +803,13 @@ impl NotebookViewModel {
                 self.last_created_text_id = Some(id);
                 self.apply_action(EditAction::AddTextBlock { page, block });
                 self.notebook.mark_page_edited(page);
+                self.mark_dirty();
             }
             NotebookCommand::UpdateTextBox { page, id, content } => {
+                if content.trim().is_empty() {
+                    let _ = self.dispatch(NotebookCommand::DeleteTextBox { page, id });
+                    return Ok(());
+                }
                 let old_content = self
                     .notebook
                     .page(page)
@@ -604,6 +824,7 @@ impl NotebookViewModel {
                             new_content: content,
                         });
                         self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
                     }
                 }
             }
@@ -641,6 +862,7 @@ impl NotebookViewModel {
                             new_height: clamped_h,
                         });
                         self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
                     }
                 }
             }
@@ -693,6 +915,7 @@ impl NotebookViewModel {
                             new_color: color,
                         });
                         self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
                     }
                 }
             }
@@ -701,6 +924,8 @@ impl NotebookViewModel {
                     page: Some(page),
                     strokes: Vec::new(),
                     texts: vec![id],
+                    tables: Vec::new(),
+                    images: Vec::new(),
                 };
             }
             NotebookCommand::SelectByRect {
@@ -714,6 +939,8 @@ impl NotebookViewModel {
                 let (ty, by) = (min_y.min(max_y), min_y.max(max_y));
                 let mut strokes = Vec::new();
                 let mut texts = Vec::new();
+                let mut tables = Vec::new();
+                let mut images = Vec::new();
                 if let Some(p) = self.notebook.page(page) {
                     for s in &p.layers.strokes {
                         if s.points
@@ -724,10 +951,27 @@ impl NotebookViewModel {
                         }
                     }
                     for t in &p.layers.text_blocks {
+                        if t.content.trim().is_empty() {
+                            continue;
+                        }
                         let tx2 = t.x + t.width;
                         let ty2 = t.y + t.font_size * 1.6;
                         if t.x <= rx && tx2 >= lx && t.y <= by && ty2 >= ty {
                             texts.push(t.id);
+                        }
+                    }
+                    for tbl in &p.layers.tables {
+                        let tx2 = tbl.x + tbl.total_width();
+                        let ty2 = tbl.y + tbl.total_height();
+                        if tbl.x <= rx && tx2 >= lx && tbl.y <= by && ty2 >= ty {
+                            tables.push(tbl.id);
+                        }
+                    }
+                    for img in &p.layers.images {
+                        let ix2 = img.x + img.width;
+                        let iy2 = img.y + img.height;
+                        if img.x <= rx && ix2 >= lx && img.y <= by && iy2 >= ty {
+                            images.push(img.id);
                         }
                     }
                 }
@@ -735,18 +979,28 @@ impl NotebookViewModel {
                     page: Some(page),
                     strokes,
                     texts,
+                    tables,
+                    images,
                 };
             }
             NotebookCommand::SelectByLasso { page, polygon } => {
                 let mut strokes = Vec::new();
                 let mut texts = Vec::new();
+                let mut tables = Vec::new();
+                let mut images = Vec::new();
                 if let Some(p) = self.notebook.page(page) {
                     for s in &p.layers.strokes {
-                        if s.points.iter().any(|pt| point_in_polygon(pt.x, pt.y, &polygon)) {
+                        if s.points
+                            .iter()
+                            .any(|pt| point_in_polygon(pt.x, pt.y, &polygon))
+                        {
                             strokes.push(s.id);
                         }
                     }
                     for t in &p.layers.text_blocks {
+                        if t.content.trim().is_empty() {
+                            continue;
+                        }
                         let cx = t.x + t.width * 0.25;
                         let cy = t.y + t.font_size * 0.6;
                         if point_in_polygon(t.x, t.y, &polygon)
@@ -755,24 +1009,49 @@ impl NotebookViewModel {
                             texts.push(t.id);
                         }
                     }
+                    for tbl in &p.layers.tables {
+                        let cx = tbl.x + tbl.total_width() * 0.5;
+                        let cy = tbl.y + tbl.total_height() * 0.5;
+                        if point_in_polygon(cx, cy, &polygon) {
+                            tables.push(tbl.id);
+                        }
+                    }
+                    for img in &p.layers.images {
+                        let cx = img.x + img.width * 0.5;
+                        let cy = img.y + img.height * 0.5;
+                        if point_in_polygon(cx, cy, &polygon) {
+                            images.push(img.id);
+                        }
+                    }
                 }
                 self.selection = SelectionState {
                     page: Some(page),
                     strokes,
                     texts,
+                    tables,
+                    images,
                 };
             }
             NotebookCommand::SelectAllOnPage(page) => {
+                if let Some(p) = self.notebook.page_mut(page) {
+                    p.layers.text_blocks.retain(|t| !t.content.trim().is_empty());
+                }
                 let mut strokes = Vec::new();
                 let mut texts = Vec::new();
+                let mut tables = Vec::new();
+                let mut images = Vec::new();
                 if let Some(p) = self.notebook.page(page) {
                     strokes = p.layers.strokes.iter().map(|s| s.id).collect();
                     texts = p.layers.text_blocks.iter().map(|t| t.id).collect();
+                    tables = p.layers.tables.iter().map(|t| t.id).collect();
+                    images = p.layers.images.iter().map(|i| i.id).collect();
                 }
                 self.selection = SelectionState {
                     page: Some(page),
                     strokes,
                     texts,
+                    tables,
+                    images,
                 };
             }
             NotebookCommand::MoveSelection { dx, dy } => {
@@ -780,14 +1059,19 @@ impl NotebookViewModel {
                     if (dx.abs() > 0.01 || dy.abs() > 0.01) && !self.selection.is_empty() {
                         let strokes = self.selection.strokes.clone();
                         let texts = self.selection.texts.clone();
+                        let tables = self.selection.tables.clone();
+                        let images = self.selection.images.clone();
                         self.apply_action(EditAction::MoveMixed {
                             page,
                             strokes,
                             texts,
+                            tables,
+                            images,
                             dx,
                             dy,
                         });
                         self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
                     }
                 }
             }
@@ -795,9 +1079,17 @@ impl NotebookViewModel {
                 if let Some(page) = self.selection.page {
                     let sel_strokes = self.selection.strokes.clone();
                     let sel_texts = self.selection.texts.clone();
-                    if !sel_strokes.is_empty() || !sel_texts.is_empty() {
+                    let sel_tables = self.selection.tables.clone();
+                    let sel_images = self.selection.images.clone();
+                    if !sel_strokes.is_empty()
+                        || !sel_texts.is_empty()
+                        || !sel_tables.is_empty()
+                        || !sel_images.is_empty()
+                    {
                         let mut removed_strokes = Vec::new();
                         let mut removed_texts = Vec::new();
+                        let mut removed_tables = Vec::new();
+                        let mut removed_images = Vec::new();
                         if let Some(p) = self.notebook.page_mut(page) {
                             let mut kept_s = Vec::with_capacity(p.layers.strokes.len());
                             for s in p.layers.strokes.drain(..) {
@@ -818,18 +1110,302 @@ impl NotebookViewModel {
                                 }
                             }
                             p.layers.text_blocks = kept_t;
+
+                            let mut kept_tbl = Vec::with_capacity(p.layers.tables.len());
+                            for tbl in p.layers.tables.drain(..) {
+                                if sel_tables.contains(&tbl.id) {
+                                    removed_tables.push(tbl);
+                                } else {
+                                    kept_tbl.push(tbl);
+                                }
+                            }
+                            p.layers.tables = kept_tbl;
+
+                            let mut kept_img = Vec::with_capacity(p.layers.images.len());
+                            for img in p.layers.images.drain(..) {
+                                if sel_images.contains(&img.id) {
+                                    removed_images.push(img);
+                                } else {
+                                    kept_img.push(img);
+                                }
+                            }
+                            p.layers.images = kept_img;
                         }
-                        if !removed_strokes.is_empty() || !removed_texts.is_empty() {
+                        if !removed_strokes.is_empty()
+                            || !removed_texts.is_empty()
+                            || !removed_tables.is_empty()
+                            || !removed_images.is_empty()
+                        {
                             self.undo_stack.push(EditAction::DeleteMixed {
                                 page,
                                 strokes: removed_strokes,
                                 texts: removed_texts,
+                                tables: removed_tables,
+                                images: removed_images,
                             });
                             self.redo_stack.clear();
                             self.notebook.mark_page_edited(page);
+                            self.mark_dirty();
                         }
                         self.selection.clear();
                     }
+                }
+            }
+            NotebookCommand::DeleteTextBox { page, id } => {
+                if let Some(p) = self.notebook.page_mut(page) {
+                    p.layers.text_blocks.retain(|t| t.id != id);
+                }
+                self.selection.texts.retain(|tid| *tid != id);
+                self.mark_dirty();
+            }
+            NotebookCommand::RemoveEmptyTextBoxes(page) => {
+                if let Some(p) = self.notebook.page_mut(page) {
+                    let before = p.layers.text_blocks.len();
+                    p.layers.text_blocks.retain(|t| !t.content.trim().is_empty());
+                    if p.layers.text_blocks.len() != before {
+                        self.selection.texts.retain(|tid| {
+                            p.layers.text_blocks.iter().any(|b| b.id == *tid)
+                        });
+                    }
+                }
+            }
+            NotebookCommand::AddTable {
+                page,
+                x,
+                y,
+                width,
+                height,
+                rows,
+                cols,
+                color,
+                stroke_width,
+            } => {
+                let rows = rows.clamp(1, 20);
+                let cols = cols.clamp(1, 20);
+                let col_w = (width.max(40.0)) / cols as f32;
+                let row_h = (height.max(30.0)) / rows as f32;
+                let table = TableElement {
+                    id: TableId(self.next_table_id),
+                    x,
+                    y,
+                    col_widths: vec![col_w; cols],
+                    row_heights: vec![row_h; rows],
+                    color,
+                    stroke_width: stroke_width.max(0.8),
+                };
+                self.next_table_id += 1;
+                self.apply_action(EditAction::AddTable { page, table });
+                self.notebook.mark_page_edited(page);
+                self.mark_dirty();
+            }
+            NotebookCommand::ResizeTableDivider {
+                page,
+                id,
+                is_col,
+                index,
+                delta,
+            } => {
+                let existing = self
+                    .notebook
+                    .page(page)
+                    .and_then(|p| p.layers.tables.iter().find(|t| t.id == id))
+                    .map(|t| (t.col_widths.clone(), t.row_heights.clone()));
+                if let Some((old_cols, old_rows)) = existing {
+                    let mut new_cols = old_cols.clone();
+                    let mut new_rows = old_rows.clone();
+                    let min_cell = 18.0f32;
+                    if is_col && index < new_cols.len() {
+                        if index + 1 < new_cols.len() {
+                            let max_d = (new_cols[index + 1] - min_cell).max(0.0);
+                            let min_d = -(new_cols[index] - min_cell).max(0.0);
+                            let d = delta.clamp(min_d, max_d);
+                            new_cols[index] += d;
+                            new_cols[index + 1] -= d;
+                        } else {
+                            new_cols[index] = (new_cols[index] + delta).max(min_cell);
+                        }
+                    } else if !is_col && index < new_rows.len() {
+                        if index + 1 < new_rows.len() {
+                            let max_d = (new_rows[index + 1] - min_cell).max(0.0);
+                            let min_d = -(new_rows[index] - min_cell).max(0.0);
+                            let d = delta.clamp(min_d, max_d);
+                            new_rows[index] += d;
+                            new_rows[index + 1] -= d;
+                        } else {
+                            new_rows[index] = (new_rows[index] + delta).max(min_cell);
+                        }
+                    }
+                    if new_cols != old_cols || new_rows != old_rows {
+                        self.apply_action(EditAction::UpdateTableDims {
+                            page,
+                            id,
+                            old_cols,
+                            old_rows,
+                            new_cols,
+                            new_rows,
+                        });
+                        self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
+                    }
+                }
+            }
+            NotebookCommand::AddImage {
+                page,
+                x,
+                y,
+                width,
+                height,
+                png_bytes,
+            } => {
+                if png_bytes.is_empty() {
+                    return Ok(());
+                }
+                let id = ImageId(self.next_image_id);
+                self.next_image_id += 1;
+                let image = PageImage {
+                    id,
+                    x,
+                    y,
+                    width: width.max(24.0),
+                    height: height.max(24.0),
+                    rotation_rad: 0.0,
+                    png_bytes,
+                };
+                self.apply_action(EditAction::AddImage { page, image });
+                self.selection = SelectionState {
+                    page: Some(page),
+                    strokes: Vec::new(),
+                    texts: Vec::new(),
+                    tables: Vec::new(),
+                    images: vec![id],
+                };
+                self.notebook.mark_page_edited(page);
+                self.mark_dirty();
+            }
+            NotebookCommand::SelectImage { page, id } => {
+                self.selection = SelectionState {
+                    page: Some(page),
+                    strokes: Vec::new(),
+                    texts: Vec::new(),
+                    tables: Vec::new(),
+                    images: vec![id],
+                };
+            }
+            NotebookCommand::TransformImage {
+                page,
+                id,
+                x,
+                y,
+                width,
+                height,
+                rotation_rad,
+            } => {
+                let old_rect = self
+                    .notebook
+                    .page(page)
+                    .and_then(|p| p.layers.images.iter().find(|i| i.id == id))
+                    .map(|i| (i.x, i.y, i.width, i.height, i.rotation_rad));
+                if let Some(old_rect) = old_rect {
+                    let new_rect = (x, y, width.max(24.0), height.max(24.0), rotation_rad);
+                    if old_rect != new_rect {
+                        self.apply_action(EditAction::TransformImage {
+                            page,
+                            id,
+                            old_rect,
+                            new_rect,
+                        });
+                        self.notebook.mark_page_edited(page);
+                        self.mark_dirty();
+                    }
+                }
+            }
+            NotebookCommand::TransformSelection {
+                page,
+                center_x,
+                center_y,
+                dx,
+                dy,
+                scale_x,
+                scale_y,
+                angle_rad,
+            } => {
+                let sel_strokes = self.selection.strokes.clone();
+                let sel_texts = self.selection.texts.clone();
+                let sel_images = self.selection.images.clone();
+                if sel_strokes.is_empty() && sel_texts.is_empty() && sel_images.is_empty() {
+                    return Ok(());
+                }
+                let cos_a = angle_rad.cos();
+                let sin_a = angle_rad.sin();
+                let tx_pt = |px: f32, py: f32| -> (f32, f32) {
+                    let rx = (px - center_x) * scale_x;
+                    let ry = (py - center_y) * scale_y;
+                    (
+                        center_x + rx * cos_a - ry * sin_a + dx,
+                        center_y + rx * sin_a + ry * cos_a + dy,
+                    )
+                };
+                let mut old_strokes = Vec::new();
+                let mut new_strokes = Vec::new();
+                let mut old_texts = Vec::new();
+                let mut new_texts = Vec::new();
+                let mut old_images = Vec::new();
+                let mut new_images = Vec::new();
+                if let Some(p) = self.notebook.page(page) {
+                    for s in &p.layers.strokes {
+                        if sel_strokes.contains(&s.id) {
+                            old_strokes.push(s.clone());
+                            let mut ns = s.clone();
+                            for pt in &mut ns.points {
+                                let (nx, ny) = tx_pt(pt.x, pt.y);
+                                pt.x = nx;
+                                pt.y = ny;
+                            }
+                            new_strokes.push(ns);
+                        }
+                    }
+                    for t in &p.layers.text_blocks {
+                        if sel_texts.contains(&t.id) {
+                            old_texts.push(t.clone());
+                            let mut nt = t.clone();
+                            let (nx, ny) = tx_pt(t.x, t.y);
+                            nt.x = nx;
+                            nt.y = ny;
+                            nt.width = (nt.width * scale_x.abs()).max(40.0);
+                            if let Some(h) = nt.height {
+                                nt.height = Some((h * scale_y.abs()).max(20.0));
+                            }
+                            new_texts.push(nt);
+                        }
+                    }
+                    for img in &p.layers.images {
+                        if sel_images.contains(&img.id) {
+                            old_images.push(img.clone());
+                            let mut ni = img.clone();
+                            let icx = img.x + img.width * 0.5;
+                            let icy = img.y + img.height * 0.5;
+                            let (ncx, ncy) = tx_pt(icx, icy);
+                            ni.width = (img.width * scale_x.abs()).max(24.0);
+                            ni.height = (img.height * scale_y.abs()).max(24.0);
+                            ni.x = ncx - ni.width * 0.5;
+                            ni.y = ncy - ni.height * 0.5;
+                            ni.rotation_rad = img.rotation_rad + angle_rad;
+                            new_images.push(ni);
+                        }
+                    }
+                }
+                if !old_strokes.is_empty() || !old_texts.is_empty() || !old_images.is_empty() {
+                    self.apply_action(EditAction::ReplaceSelectedGeometry {
+                        page,
+                        old_strokes,
+                        new_strokes,
+                        old_texts,
+                        new_texts,
+                        old_images,
+                        new_images,
+                    });
+                    self.notebook.mark_page_edited(page);
+                    self.mark_dirty();
                 }
             }
             NotebookCommand::ClearSelection => {
@@ -840,38 +1416,66 @@ impl NotebookViewModel {
                     let inverse = self.revert_action(&action);
                     self.redo_stack.push(inverse);
                     self.selection.clear();
+                    self.mark_dirty();
                 }
             }
             NotebookCommand::Redo => {
                 if let Some(action) = self.redo_stack.pop() {
                     self.apply_action_without_clearing_redo(action);
                     self.selection.clear();
+                    self.mark_dirty();
                 }
             }
             NotebookCommand::SetGhostingEnabled(enabled) => {
-                self.notebook.ghosting.enabled = enabled;
+                if self.notebook.ghosting.enabled != enabled {
+                    self.notebook.ghosting.enabled = enabled;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetGhostingOpacity(opacity) => {
-                self.notebook.ghosting.opacity = opacity.clamp(0.0, 0.35);
+                let next = opacity.clamp(0.0, 0.35);
+                if (self.notebook.ghosting.opacity - next).abs() > f32::EPSILON {
+                    self.notebook.ghosting.opacity = next;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPaperAge(age) => {
-                self.notebook.paper_style.paper_age = age.clamp(0.0, 1.0);
+                let next = age.clamp(0.0, 1.0);
+                if (self.notebook.paper_style.paper_age - next).abs() > f32::EPSILON {
+                    self.notebook.paper_style.paper_age = next;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPaperNoise(noise) => {
-                self.notebook.paper_style.paper_noise = noise.clamp(0.0, 1.0);
+                let next = noise.clamp(0.0, 1.0);
+                if (self.notebook.paper_style.paper_noise - next).abs() > f32::EPSILON {
+                    self.notebook.paper_style.paper_noise = next;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPaperPattern(pattern) => {
-                self.notebook.paper_style.pattern = pattern;
+                if self.notebook.paper_style.pattern != pattern {
+                    self.notebook.paper_style.pattern = pattern;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPaperLineSpacing(spacing) => {
-                self.notebook.paper_style.line_spacing = spacing.clamp(12.0, 48.0);
+                let next = spacing.clamp(12.0, 48.0);
+                if (self.notebook.paper_style.line_spacing - next).abs() > f32::EPSILON {
+                    self.notebook.paper_style.line_spacing = next;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPaperMarginEnabled(enabled) => {
-                self.notebook.paper_style.margin_color = if enabled {
+                let next = if enabled {
                     Some(ColorRgba::rgba(196, 92, 92, 160))
                 } else {
                     None
                 };
+                if self.notebook.paper_style.margin_color != next {
+                    self.notebook.paper_style.margin_color = next;
+                    self.mark_dirty();
+                }
             }
             NotebookCommand::SetPageTurnAnimation(enabled) => {
                 self.page_turn_animation_enabled = enabled;
@@ -889,6 +1493,12 @@ impl NotebookViewModel {
             }
             NotebookCommand::Save => {
                 self.store.save(&self.notebook)?;
+                self.mark_clean();
+                self.save_feedback_until = Some(Instant::now() + Duration::from_millis(2200));
+            }
+            NotebookCommand::AutoSave => {
+                self.store.save(&self.notebook)?;
+                self.mark_clean();
             }
         }
         Ok(())
@@ -1018,6 +1628,8 @@ impl NotebookViewModel {
                 page,
                 strokes,
                 texts,
+                tables,
+                images,
                 dx,
                 dy,
             } => {
@@ -1036,12 +1648,26 @@ impl NotebookViewModel {
                             t.y += *dy;
                         }
                     }
+                    for tbl in &mut p.layers.tables {
+                        if tables.contains(&tbl.id) {
+                            tbl.x += *dx;
+                            tbl.y += *dy;
+                        }
+                    }
+                    for img in &mut p.layers.images {
+                        if images.contains(&img.id) {
+                            img.x += *dx;
+                            img.y += *dy;
+                        }
+                    }
                 }
             }
             EditAction::DeleteMixed {
                 page,
                 strokes,
                 texts,
+                tables,
+                images,
             } => {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     p.layers
@@ -1050,6 +1676,79 @@ impl NotebookViewModel {
                     p.layers
                         .text_blocks
                         .retain(|t| !texts.iter().any(|r| r.id == t.id));
+                    p.layers
+                        .tables
+                        .retain(|tbl| !tables.iter().any(|r| r.id == tbl.id));
+                    p.layers
+                        .images
+                        .retain(|img| !images.iter().any(|r| r.id == img.id));
+                }
+            }
+            EditAction::AddTable { page, table } => {
+                self.notebook.ensure_pair_for_page(*page);
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers.tables.push(table.clone());
+                }
+            }
+            EditAction::UpdateTableDims {
+                page,
+                id,
+                new_cols,
+                new_rows,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(tbl) = p.layers.tables.iter_mut().find(|t| t.id == *id) {
+                        tbl.col_widths = new_cols.clone();
+                        tbl.row_heights = new_rows.clone();
+                    }
+                }
+            }
+            EditAction::AddImage { page, image } => {
+                self.notebook.ensure_pair_for_page(*page);
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers.images.push(image.clone());
+                }
+            }
+            EditAction::TransformImage {
+                page,
+                id,
+                new_rect: (x, y, w, h, rot),
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(img) = p.layers.images.iter_mut().find(|i| i.id == *id) {
+                        img.x = *x;
+                        img.y = *y;
+                        img.width = *w;
+                        img.height = *h;
+                        img.rotation_rad = *rot;
+                    }
+                }
+            }
+            EditAction::ReplaceSelectedGeometry {
+                page,
+                new_strokes,
+                new_texts,
+                new_images,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    for ns in new_strokes {
+                        if let Some(s) = p.layers.strokes.iter_mut().find(|s| s.id == ns.id) {
+                            *s = ns.clone();
+                        }
+                    }
+                    for nt in new_texts {
+                        if let Some(t) = p.layers.text_blocks.iter_mut().find(|t| t.id == nt.id) {
+                            *t = nt.clone();
+                        }
+                    }
+                    for ni in new_images {
+                        if let Some(i) = p.layers.images.iter_mut().find(|i| i.id == ni.id) {
+                            *i = ni.clone();
+                        }
+                    }
                 }
             }
         }
@@ -1142,6 +1841,8 @@ impl NotebookViewModel {
                 page,
                 strokes,
                 texts,
+                tables,
+                images,
                 dx,
                 dy,
             } => {
@@ -1160,6 +1861,18 @@ impl NotebookViewModel {
                             t.y -= *dy;
                         }
                     }
+                    for tbl in &mut p.layers.tables {
+                        if tables.contains(&tbl.id) {
+                            tbl.x -= *dx;
+                            tbl.y -= *dy;
+                        }
+                    }
+                    for img in &mut p.layers.images {
+                        if images.contains(&img.id) {
+                            img.x -= *dx;
+                            img.y -= *dy;
+                        }
+                    }
                 }
                 action.clone()
             }
@@ -1167,17 +1880,97 @@ impl NotebookViewModel {
                 page,
                 strokes,
                 texts,
+                tables,
+                images,
             } => {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     p.layers.strokes.extend(strokes.iter().cloned());
                     p.layers.text_blocks.extend(texts.iter().cloned());
+                    p.layers.tables.extend(tables.iter().cloned());
+                    p.layers.images.extend(images.iter().cloned());
+                }
+                action.clone()
+            }
+            EditAction::AddTable { page, table } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers.tables.retain(|t| t.id != table.id);
+                }
+                action.clone()
+            }
+            EditAction::UpdateTableDims {
+                page,
+                id,
+                old_cols,
+                old_rows,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(tbl) = p.layers.tables.iter_mut().find(|t| t.id == *id) {
+                        tbl.col_widths = old_cols.clone();
+                        tbl.row_heights = old_rows.clone();
+                    }
+                }
+                action.clone()
+            }
+            EditAction::AddImage { page, image } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers.images.retain(|i| i.id != image.id);
+                }
+                action.clone()
+            }
+            EditAction::TransformImage {
+                page,
+                id,
+                old_rect: (x, y, w, h, rot),
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    if let Some(img) = p.layers.images.iter_mut().find(|i| i.id == *id) {
+                        img.x = *x;
+                        img.y = *y;
+                        img.width = *w;
+                        img.height = *h;
+                        img.rotation_rad = *rot;
+                    }
+                }
+                action.clone()
+            }
+            EditAction::ReplaceSelectedGeometry {
+                page,
+                old_strokes,
+                old_texts,
+                old_images,
+                ..
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    for os in old_strokes {
+                        if let Some(s) = p.layers.strokes.iter_mut().find(|s| s.id == os.id) {
+                            *s = os.clone();
+                        }
+                    }
+                    for ot in old_texts {
+                        if let Some(t) = p.layers.text_blocks.iter_mut().find(|t| t.id == ot.id) {
+                            *t = ot.clone();
+                        }
+                    }
+                    for oi in old_images {
+                        if let Some(i) = p.layers.images.iter_mut().find(|i| i.id == oi.id) {
+                            *i = oi.clone();
+                        }
+                    }
                 }
                 action.clone()
             }
         }
     }
 
-    fn remove_strokes_near(&mut self, page: PageNumber, x: f32, y: f32, radius: f32) -> Vec<Stroke> {
+    fn remove_strokes_near(
+        &mut self,
+        page: PageNumber,
+        x: f32,
+        y: f32,
+        radius: f32,
+    ) -> Vec<Stroke> {
         let r2 = radius * radius;
         let Some(p) = self.notebook.page_mut(page) else {
             return Vec::new();
@@ -1298,6 +2091,8 @@ impl NotebookViewModel {
                                         color: stroke.color,
                                         width: stroke.width,
                                         smooth: stroke.smooth,
+                                        is_highlighter: stroke.is_highlighter,
+                                        filled: false,
                                         points: std::mem::take(&mut current_run),
                                     });
                                     next_id += 1;
@@ -1318,6 +2113,8 @@ impl NotebookViewModel {
                                     color: stroke.color,
                                     width: stroke.width,
                                     smooth: stroke.smooth,
+                                    is_highlighter: stroke.is_highlighter,
+                                    filled: false,
                                     points: std::mem::take(&mut current_run),
                                 });
                                 next_id += 1;
@@ -1338,6 +2135,8 @@ impl NotebookViewModel {
                         color: stroke.color,
                         width: stroke.width,
                         smooth: stroke.smooth,
+                        is_highlighter: stroke.is_highlighter,
+                        filled: false,
                         points: current_run,
                     });
                     next_id += 1;
@@ -1363,11 +2162,57 @@ mod tests {
     use core_model::{CoverStyle, InMemoryNotebookStore, NotebookId};
 
     #[test]
+    fn dirty_tracking_autosave_and_save_feedback_work() {
+        let nb = Notebook::new(
+            NotebookId::new("nb-dirty"),
+            "Guardar",
+            CoverStyle::default(),
+        );
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![nb.clone()]));
+        let mut vm = NotebookViewModel::open(nb, store.clone());
+        assert!(!vm.has_unsaved_changes());
+        assert!(!vm.save_feedback_active());
+
+        vm.dispatch(NotebookCommand::SetPaperAge(0.9)).unwrap();
+        assert!(vm.has_unsaved_changes());
+        assert!(vm.unsaved_duration(Instant::now()).is_some());
+        assert!(!vm.should_autosave(Instant::now(), Duration::from_secs(30)));
+
+        vm.dispatch(NotebookCommand::AutoSave).unwrap();
+        assert!(!vm.has_unsaved_changes());
+        assert!(!vm.save_feedback_active());
+        assert!((store.load_all().unwrap()[0].paper_style.paper_age - 0.9).abs() < 1e-6);
+
+        vm.dispatch(NotebookCommand::SetPaperAge(0.2)).unwrap();
+        assert!(vm.has_unsaved_changes());
+        vm.dispatch(NotebookCommand::Save).unwrap();
+        assert!(!vm.has_unsaved_changes());
+        assert!(vm.save_feedback_active());
+
+        // Nova alteração limpa o feedback de guardado e volta a marcar como sujo.
+        vm.dispatch(NotebookCommand::SetPaperAge(0.4)).unwrap();
+        assert!(vm.has_unsaved_changes());
+        assert!(!vm.save_feedback_active());
+    }
+
+    #[test]
     fn smooth_stroke_points_subdivides_curves_and_keeps_endpoints() {
         let pts = vec![
-            StrokePoint { x: 0.0, y: 0.0, pressure: 1.0 },
-            StrokePoint { x: 20.0, y: 30.0, pressure: 1.0 },
-            StrokePoint { x: 50.0, y: 10.0, pressure: 1.0 },
+            StrokePoint {
+                x: 0.0,
+                y: 0.0,
+                pressure: 1.0,
+            },
+            StrokePoint {
+                x: 20.0,
+                y: 30.0,
+                pressure: 1.0,
+            },
+            StrokePoint {
+                x: 50.0,
+                y: 10.0,
+                pressure: 1.0,
+            },
         ];
         let smoothed = smooth_stroke_points(&pts, 4);
         assert_eq!(smoothed.len(), 9);
@@ -1387,7 +2232,11 @@ mod tests {
 
         vm.dispatch(NotebookCommand::CommitStroke {
             page: p1,
-            points: vec![StrokePoint { x: 20.0, y: 20.0, pressure: 1.0 }],
+            points: vec![StrokePoint {
+                x: 20.0,
+                y: 20.0,
+                pressure: 1.0,
+            }],
         })
         .unwrap();
         vm.dispatch(NotebookCommand::AddTextBox {
@@ -1427,7 +2276,14 @@ mod tests {
 
         vm.dispatch(NotebookCommand::DeleteSelection).unwrap();
         assert!(vm.notebook().page(p1).unwrap().layers.strokes.is_empty());
-        assert!(vm.notebook().page(p1).unwrap().layers.text_blocks.is_empty());
+        assert!(
+            vm.notebook()
+                .page(p1)
+                .unwrap()
+                .layers
+                .text_blocks
+                .is_empty()
+        );
 
         vm.dispatch(NotebookCommand::Undo).unwrap();
         assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 1);
@@ -1483,7 +2339,11 @@ mod tests {
 
         vm.dispatch(NotebookCommand::CommitStroke {
             page: p1,
-            points: vec![StrokePoint { x: 10.0, y: 10.0, pressure: 1.0 }],
+            points: vec![StrokePoint {
+                x: 10.0,
+                y: 10.0,
+                pressure: 1.0,
+            }],
         })
         .unwrap();
         vm.dispatch(NotebookCommand::AddTextBox {
@@ -1499,12 +2359,24 @@ mod tests {
         vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
         vm.dispatch(NotebookCommand::MoveSelection { dx: 15.0, dy: 25.0 })
             .unwrap();
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x, 25.0);
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].y, 45.0);
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x,
+            25.0
+        );
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].y,
+            45.0
+        );
 
         vm.dispatch(NotebookCommand::Undo).unwrap();
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x, 10.0);
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].y, 20.0);
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x,
+            10.0
+        );
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].y,
+            20.0
+        );
 
         vm.dispatch(NotebookCommand::TransformTextBox {
             page: p1,
@@ -1515,10 +2387,158 @@ mod tests {
             height: Some(90.0),
         })
         .unwrap();
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].width, 240.0);
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].height, Some(90.0));
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].width,
+            240.0
+        );
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].height,
+            Some(90.0)
+        );
         vm.dispatch(NotebookCommand::Undo).unwrap();
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].width, 120.0);
-        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks[0].height, None);
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].width,
+            120.0
+        );
+        assert_eq!(
+            vm.notebook().page(p1).unwrap().layers.text_blocks[0].height,
+            None
+        );
+    }
+
+    #[test]
+    fn highlighter_table_image_transform_and_empty_text_cleanup_work() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-new-tools"),
+            "Ferramentas",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+
+        // Highlighter
+        vm.dispatch(NotebookCommand::SelectTool(ToolKind::Highlighter {
+            color: ColorRgba::rgba(255, 238, 88, 95),
+            width: 18.0,
+        }))
+        .unwrap();
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: vec![
+                StrokePoint { x: 10.0, y: 10.0, pressure: 1.0 },
+                StrokePoint { x: 80.0, y: 10.0, pressure: 1.0 },
+            ],
+        })
+        .unwrap();
+        assert!(vm.notebook().page(p1).unwrap().layers.strokes[0].is_highlighter);
+
+        // Filled shape
+        vm.dispatch(NotebookCommand::SelectTool(ToolKind::Shape {
+            kind: ShapeKind::Rectangle,
+            color: ColorRgba::rgb(20, 40, 200),
+            width: 2.0,
+            filled: true,
+        }))
+        .unwrap();
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: generate_shape_points(ShapeKind::Rectangle, (20.0, 20.0), (60.0, 60.0)),
+        })
+        .unwrap();
+        assert!(vm.notebook().page(p1).unwrap().layers.strokes[1].filled);
+
+        // Arrow symmetry signature
+        let arrow = Stroke {
+            id: StrokeId(99),
+            color: ColorRgba::rgb(0, 0, 0),
+            width: 2.0,
+            smooth: false,
+            is_highlighter: false,
+            filled: false,
+            points: generate_shape_points(ShapeKind::Arrow, (0.0, 0.0), (100.0, 50.0)),
+        };
+        assert!(is_arrow_stroke(&arrow));
+        let tip = arrow.points[1];
+        let d1 = ((arrow.points[2].x - tip.x).powi(2) + (arrow.points[2].y - tip.y).powi(2)).sqrt();
+        let d2 = ((arrow.points[4].x - tip.x).powi(2) + (arrow.points[4].y - tip.y).powi(2)).sqrt();
+        assert!((d1 - d2).abs() < 0.01);
+
+        // Table add & divider resize
+        vm.dispatch(NotebookCommand::AddTable {
+            page: p1,
+            x: 10.0,
+            y: 100.0,
+            width: 180.0,
+            height: 90.0,
+            rows: 3,
+            cols: 3,
+            color: ColorRgba::rgb(0, 0, 0),
+            stroke_width: 1.5,
+        })
+        .unwrap();
+        let tbl_id = vm.notebook().page(p1).unwrap().layers.tables[0].id;
+        vm.dispatch(NotebookCommand::ResizeTableDivider {
+            page: p1,
+            id: tbl_id,
+            is_col: true,
+            index: 0,
+            delta: 10.0,
+        })
+        .unwrap();
+        assert!((vm.notebook().page(p1).unwrap().layers.tables[0].col_widths[0] - 70.0).abs() < 0.01);
+        assert!((vm.notebook().page(p1).unwrap().layers.tables[0].col_widths[1] - 50.0).abs() < 0.01);
+
+        // Image add & transform
+        vm.dispatch(NotebookCommand::AddImage {
+            page: p1,
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 80.0,
+            png_bytes: vec![1, 2, 3],
+        })
+        .unwrap();
+        let img_id = vm.notebook().page(p1).unwrap().layers.images[0].id;
+        vm.dispatch(NotebookCommand::TransformImage {
+            page: p1,
+            id: img_id,
+            x: 30.0,
+            y: 40.0,
+            width: 150.0,
+            height: 120.0,
+            rotation_rad: 0.5,
+        })
+        .unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.images[0].width, 150.0);
+        assert!((vm.notebook().page(p1).unwrap().layers.images[0].rotation_rad - 0.5).abs() < 0.001);
+
+        // Empty text box cleanup
+        vm.dispatch(NotebookCommand::AddTextBox {
+            page: p1,
+            x: 50.0,
+            y: 50.0,
+            width: 100.0,
+            content: "   ".into(),
+        })
+        .unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks.len(), 1);
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.text_blocks.len(), 0);
+
+        // Transform selection (move + scale + rotate) with undo
+        vm.dispatch(NotebookCommand::TransformSelection {
+            page: p1,
+            center_x: 45.0,
+            center_y: 10.0,
+            dx: 20.0,
+            dy: 0.0,
+            scale_x: 2.0,
+            scale_y: 1.0,
+            angle_rad: 0.0,
+        })
+        .unwrap();
+        assert!((vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x - (-5.0)).abs() < 0.01);
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert!((vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x - 10.0).abs() < 0.01);
     }
 }

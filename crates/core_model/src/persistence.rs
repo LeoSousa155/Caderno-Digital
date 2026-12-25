@@ -4,21 +4,91 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::codec::{NOTEBOOK_FILE_EXTENSION, decode_notebook, encode_notebook};
 use crate::notebook::{Notebook, NotebookId};
 
-/// Configuração persistente da aplicação (pasta dos cadernos e versão instalada).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_autosave_enabled() -> bool {
+    true
+}
+
+/// Idioma suportado pela interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    Pt,
+    En,
+    Es,
+}
+
+/// Tema visual da estante de cadernos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ShelfTheme {
+    #[default]
+    ClassicWood,
+    DarkWalnut,
+    LightOak,
+    Slate,
+}
+
+/// Tema de cores do papel e da área de escrita (independente do tema da janela do sistema).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PaperTheme {
+    #[default]
+    ClassicPaper,
+    WarmSepia,
+    DarkSlate,
+    Midnight,
+    Forest,
+}
+
+impl PaperTheme {
+    pub fn is_dark(self) -> bool {
+        matches!(
+            self,
+            PaperTheme::DarkSlate | PaperTheme::Midnight | PaperTheme::Forest
+        )
+    }
+}
+
+/// Configuração persistente da aplicação (pasta dos cadernos, versão, aparência e idioma).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub notebooks_dir: Option<PathBuf>,
     #[serde(default)]
     pub installed_version: Option<String>,
+    #[serde(default = "default_autosave_enabled")]
+    pub autosave_enabled: bool,
+    #[serde(default)]
+    pub dark_mode: bool,
+    #[serde(default)]
+    pub paper_theme: PaperTheme,
+    #[serde(default)]
+    pub language: Language,
+    #[serde(default)]
+    pub shelf_theme: ShelfTheme,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            notebooks_dir: None,
+            installed_version: None,
+            autosave_enabled: true,
+            dark_mode: false,
+            paper_theme: PaperTheme::ClassicPaper,
+            language: Language::Pt,
+            shelf_theme: ShelfTheme::ClassicWood,
+        }
+    }
 }
 
 impl AppConfig {
     pub fn config_file_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            PathBuf::from(appdata).join("CadernoDigital").join("config.json")
+            PathBuf::from(appdata)
+                .join("CadernoDigital")
+                .join("config.json")
         } else if let Ok(home) = std::env::var("HOME") {
             PathBuf::from(home)
                 .join(".config")
@@ -168,7 +238,9 @@ impl JsonFileNotebookStore {
     /// Diretório padrão no Windows (`%APPDATA%\CadernoDigital\notebooks`).
     pub fn default_data_dir() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            PathBuf::from(appdata).join("CadernoDigital").join("notebooks")
+            PathBuf::from(appdata)
+                .join("CadernoDigital")
+                .join("notebooks")
         } else if let Ok(home) = std::env::var("HOME") {
             PathBuf::from(home)
                 .join(".local")
@@ -191,13 +263,27 @@ impl JsonFileNotebookStore {
         resolve_data_dir(cfg.notebooks_dir, env_dir, Self::default_data_dir())
     }
 
+    fn safe_id(id: &NotebookId) -> String {
+        id.0.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    /// Caminho no formato binário compacto (`.cdnb`).
     fn notebook_path(&self, id: &NotebookId) -> PathBuf {
-        let safe: String = id
-            .0
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        self.dir.join(format!("{safe}.json"))
+        self.dir
+            .join(format!("{}.{NOTEBOOK_FILE_EXTENSION}", Self::safe_id(id)))
+    }
+
+    /// Caminho legado em JSON (`.json`), mantido apenas para leitura/migração.
+    fn legacy_notebook_path(&self, id: &NotebookId) -> PathBuf {
+        self.dir.join(format!("{}.json", Self::safe_id(id)))
     }
 
     fn order_path(&self) -> PathBuf {
@@ -207,19 +293,32 @@ impl JsonFileNotebookStore {
 
 impl NotebookStore for JsonFileNotebookStore {
     fn load_all(&self) -> Result<Vec<Notebook>, ModelError> {
-        let mut loaded = Vec::new();
-        let entries = fs::read_dir(&self.dir)
-            .map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+        let mut loaded: Vec<Notebook> = Vec::new();
+        let entries =
+            fs::read_dir(&self.dir).map_err(|e| ModelError::StorageFailure(e.to_string()))?;
 
         for entry in entries {
             let entry = entry.map_err(|e| ModelError::StorageFailure(e.to_string()))?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && path.file_name().and_then(|n| n.to_str()) != Some("order.json")
-            {
-                let data = fs::read_to_string(&path)
-                    .map_err(|e| ModelError::StorageFailure(e.to_string()))?;
-                if let Ok(nb) = serde_json::from_str::<Notebook>(&data) {
+            let ext = path.extension().and_then(|e| e.to_str());
+            let is_notebook_file = ext == Some(NOTEBOOK_FILE_EXTENSION)
+                || (ext == Some("json")
+                    && path.file_name().and_then(|n| n.to_str()) != Some("order.json"));
+            if !is_notebook_file {
+                continue;
+            }
+            let data = match fs::read(&path) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            if let Ok(nb) = decode_notebook(&data) {
+                // Se existirem ambos `.cdnb` e `.json` para o mesmo caderno,
+                // o binário (mais recente) ganha.
+                if let Some(existing) = loaded.iter_mut().find(|n| n.id == nb.id) {
+                    if ext == Some(NOTEBOOK_FILE_EXTENSION) {
+                        *existing = nb;
+                    }
+                } else {
                     loaded.push(nb);
                 }
             }
@@ -243,19 +342,30 @@ impl NotebookStore for JsonFileNotebookStore {
     }
 
     fn save(&self, notebook: &Notebook) -> Result<(), ModelError> {
-        let json = serde_json::to_string_pretty(notebook)
+        let bytes = encode_notebook(notebook)?;
+        fs::write(self.notebook_path(&notebook.id), bytes)
             .map_err(|e| ModelError::StorageFailure(e.to_string()))?;
-        fs::write(self.notebook_path(&notebook.id), json)
-            .map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+        // Remove o ficheiro JSON legado para não duplicar o caderno.
+        let legacy = self.legacy_notebook_path(&notebook.id);
+        if legacy.exists() {
+            let _ = fs::remove_file(legacy);
+        }
         Ok(())
     }
 
     fn delete(&self, id: &NotebookId) -> Result<(), ModelError> {
         let path = self.notebook_path(id);
-        if !path.exists() {
+        let legacy = self.legacy_notebook_path(id);
+        let mut existed = false;
+        for p in [path, legacy] {
+            if p.exists() {
+                fs::remove_file(p).map_err(|e| ModelError::StorageFailure(e.to_string()))?;
+                existed = true;
+            }
+        }
+        if !existed {
             return Err(ModelError::NotFound(id.clone()));
         }
-        fs::remove_file(path).map_err(|e| ModelError::StorageFailure(e.to_string()))?;
         Ok(())
     }
 
@@ -293,23 +403,31 @@ mod tests {
     fn configured_data_dir_prefers_config_then_env_then_default() {
         let default = PathBuf::from("C:/default");
         assert_eq!(
-            resolve_data_dir(Some(PathBuf::from("C:/config")), Some("C:/env".into()), default.clone()),
+            resolve_data_dir(
+                Some(PathBuf::from("C:/config")),
+                Some("C:/env".into()),
+                default.clone()
+            ),
             PathBuf::from("C:/config")
         );
         assert_eq!(
             resolve_data_dir(None, Some("C:/env".into()), default.clone()),
             PathBuf::from("C:/env")
         );
-        assert_eq!(resolve_data_dir(None, Some("   ".into()), default.clone()), default);
-        assert_eq!(resolve_data_dir(Some(PathBuf::new()), None, default.clone()), default);
+        assert_eq!(
+            resolve_data_dir(None, Some("   ".into()), default.clone()),
+            default
+        );
+        assert_eq!(
+            resolve_data_dir(Some(PathBuf::new()), None, default.clone()),
+            default
+        );
     }
 
     #[test]
     fn json_file_store_roundtrips_notebooks_and_order() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "caderno_digital_test_{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("caderno_digital_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
 
         let store = JsonFileNotebookStore::new(&temp_dir).unwrap();

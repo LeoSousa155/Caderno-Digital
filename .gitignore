@@ -11,3 +11,5 @@ Cargo.lock
 rustc-ice-*.txt
 **/mutants.out*/
 .env
+
+AGENTS.md

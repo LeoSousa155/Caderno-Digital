@@ -1,8 +1,9 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use core_model::{
     CoverStyle, ModelError, Notebook, NotebookId, NotebookStore, PageNumber, PaperPattern,
-    PaperStyle,
+    PaperStyle, clamp_notebook_title, normalize_tags, read_notebook_file, write_notebook_file,
 };
 
 use crate::notebook_vm::NotebookViewModel;
@@ -14,6 +15,7 @@ pub struct NotebookSummary {
     pub title: String,
     pub description: String,
     pub group: Option<String>,
+    pub tags: Vec<String>,
     pub cover: CoverStyle,
     pub last_edited_page: PageNumber,
     pub page_count: usize,
@@ -22,11 +24,18 @@ pub struct NotebookSummary {
 
 impl From<&Notebook> for NotebookSummary {
     fn from(nb: &Notebook) -> Self {
+        let mut tags = nb.tags.clone();
+        if tags.is_empty() {
+            if let Some(g) = &nb.group {
+                tags = normalize_tags(vec![g.clone()]);
+            }
+        }
         Self {
             id: nb.id.clone(),
             title: nb.title.clone(),
             description: nb.description.clone(),
-            group: nb.group.clone(),
+            group: tags.first().cloned(),
+            tags,
             cover: nb.cover.clone(),
             last_edited_page: nb.last_edited_page,
             page_count: nb.page_count(),
@@ -42,6 +51,7 @@ pub enum LibraryCommand {
     CreateNotebook {
         title: String,
         group: Option<String>,
+        tags: Vec<String>,
         cover: CoverStyle,
         paper_pattern: PaperPattern,
         paper_age: f32,
@@ -54,6 +64,7 @@ pub enum LibraryCommand {
         id: NotebookId,
         title: String,
         group: Option<String>,
+        tags: Vec<String>,
         cover: CoverStyle,
     },
     UpdateNotebookInfo {
@@ -81,7 +92,10 @@ pub struct LibraryViewModel {
 
 impl LibraryViewModel {
     pub fn new(store: Arc<dyn NotebookStore>) -> Result<Self, ModelError> {
-        let notebooks = store.load_all()?;
+        let mut notebooks = store.load_all()?;
+        for nb in &mut notebooks {
+            nb.migrate_legacy_group_to_tags();
+        }
         let next_id_seq = notebooks
             .iter()
             .filter_map(|n| n.id.0.strip_prefix("nb-")?.parse::<u64>().ok())
@@ -98,18 +112,20 @@ impl LibraryViewModel {
         })
     }
 
-    fn normalize_group(group: Option<String>) -> Option<String> {
-        group.and_then(|g| {
-            let t = g.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        })
+    fn resolve_tags(group: Option<String>, mut tags: Vec<String>) -> Vec<String> {
+        if tags.is_empty() {
+            if let Some(g) = group {
+                tags.push(g);
+            }
+        }
+        normalize_tags(tags)
     }
 
     pub fn groups(&self) -> Vec<String> {
         let mut set: Vec<String> = self
             .notebooks
             .iter()
-            .filter_map(|n| n.group.clone())
+            .flat_map(|n| n.tags.iter().cloned())
             .collect();
         set.sort();
         set.dedup();
@@ -120,17 +136,16 @@ impl LibraryViewModel {
         self.notebooks.iter().map(NotebookSummary::from).collect()
     }
 
-    /// Retorna cadernos filtrados pela barra de pesquisa e pelo grupo ativo.
+    /// Retorna cadernos filtrados pela barra de pesquisa e pela etiqueta ativa.
     pub fn filtered_summaries(&self) -> Vec<NotebookSummary> {
         let query = self.search_query.trim().to_lowercase();
         self.notebooks
             .iter()
             .filter(|n| {
-                let matches_query =
-                    query.is_empty() || n.title.to_lowercase().contains(&query);
+                let matches_query = query.is_empty() || n.title.to_lowercase().contains(&query);
                 let matches_group = match &self.group_filter {
                     None => true,
-                    Some(g) => n.group.as_deref() == Some(g.as_str()),
+                    Some(g) => n.tags.iter().any(|t| t.eq_ignore_ascii_case(g)),
                 };
                 matches_query && matches_group
             })
@@ -141,19 +156,26 @@ impl LibraryViewModel {
     pub fn dispatch(&mut self, cmd: LibraryCommand) -> Result<(), ModelError> {
         match cmd {
             LibraryCommand::Reload => {
-                self.notebooks = self.store.load_all()?;
+                let mut notebooks = self.store.load_all()?;
+                for nb in &mut notebooks {
+                    nb.migrate_legacy_group_to_tags();
+                }
+                self.notebooks = notebooks;
             }
             LibraryCommand::CreateNotebook {
                 title,
                 group,
+                tags,
                 cover,
                 paper_pattern,
                 paper_age,
             } => {
                 let id = NotebookId::new(format!("nb-{}", self.next_id_seq));
                 self.next_id_seq += 1;
-                let mut nb = Notebook::new(id, title, cover);
-                nb.group = Self::normalize_group(group);
+                let mut nb = Notebook::new(id, clamp_notebook_title(&title), cover);
+                let resolved = Self::resolve_tags(group, tags);
+                nb.group = resolved.first().cloned();
+                nb.tags = resolved;
                 nb.paper_style = PaperStyle::with_pattern_and_age(paper_pattern, paper_age);
                 self.store.save(&nb)?;
                 self.notebooks.push(nb);
@@ -172,11 +194,14 @@ impl LibraryViewModel {
                 id,
                 title,
                 group,
+                tags,
                 cover,
             } => {
                 if let Some(nb) = self.notebooks.iter_mut().find(|n| n.id == id) {
-                    nb.title = title;
-                    nb.group = Self::normalize_group(group);
+                    nb.title = clamp_notebook_title(&title);
+                    let resolved = Self::resolve_tags(group, tags);
+                    nb.group = resolved.first().cloned();
+                    nb.tags = resolved;
                     nb.cover = cover;
                     self.store.save(nb)?;
                 } else {
@@ -246,6 +271,56 @@ impl LibraryViewModel {
             *existing = updated;
         }
     }
+
+    /// Acesso somente-leitura a um caderno completo (usado na exportação para PDF).
+    pub fn notebook(&self, id: &NotebookId) -> Option<&Notebook> {
+        self.notebooks.iter().find(|n| &n.id == id)
+    }
+
+    /// Exporta um caderno para um ficheiro portátil `.cdnb`.
+    pub fn export_notebook_to_path(&self, id: &NotebookId, path: &Path) -> Result<(), ModelError> {
+        let nb = self
+            .notebook(id)
+            .ok_or_else(|| ModelError::NotFound(id.clone()))?;
+        write_notebook_file(path, nb)
+    }
+
+    /// Importa um caderno a partir de um ficheiro portátil (`.cdnb` ou JSON legado).
+    pub fn import_notebook_from_path(&mut self, path: &Path) -> Result<NotebookId, ModelError> {
+        let nb = read_notebook_file(path)?;
+        self.import_notebook(nb)
+    }
+
+    /// Adiciona um caderno importado à estante, atribuindo um novo ID se houver colisão.
+    pub fn import_notebook(&mut self, mut notebook: Notebook) -> Result<NotebookId, ModelError> {
+        if let Some(num) = notebook
+            .id
+            .0
+            .strip_prefix("nb-")
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            self.next_id_seq = self.next_id_seq.max(num + 1);
+        }
+        if self.notebooks.iter().any(|n| n.id == notebook.id) {
+            notebook.id = NotebookId::new(format!("nb-{}", self.next_id_seq));
+            self.next_id_seq += 1;
+        }
+        if notebook.pages.is_empty() {
+            notebook.pages = Notebook::new(
+                notebook.id.clone(),
+                notebook.title.clone(),
+                notebook.cover.clone(),
+            )
+            .pages;
+            notebook.last_edited_page = PageNumber::new(1).expect("1 is non-zero");
+        }
+        notebook.ensure_pair_for_page(notebook.last_edited_page);
+        self.store.save(&notebook)?;
+        self.notebooks.push(notebook.clone());
+        let ids: Vec<NotebookId> = self.notebooks.iter().map(|n| n.id.clone()).collect();
+        self.store.save_order(&ids)?;
+        Ok(notebook.id)
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +336,7 @@ mod tests {
         lib.dispatch(LibraryCommand::CreateNotebook {
             title: "Meu Caderno".into(),
             group: Some("Estudos".into()),
+            tags: vec!["Estudos".into(), "Rust".into()],
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(10, 20, 30),
             },
@@ -273,6 +349,7 @@ mod tests {
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].paper_pattern, PaperPattern::Grid);
         assert_eq!(summaries[0].group.as_deref(), Some("Estudos"));
+        assert_eq!(summaries[0].tags, vec!["Estudos", "Rust"]);
         let id = summaries[0].id.clone();
 
         let new_cover = CoverStyle::SolidColor {
@@ -302,6 +379,7 @@ mod tests {
                 } else {
                     Some("Matemática".into())
                 },
+                tags: Vec::new(),
                 cover: CoverStyle::default(),
                 paper_pattern: PaperPattern::Ruled,
                 paper_age: 0.5,
@@ -331,6 +409,7 @@ mod tests {
             id: algebra_id,
             title: "Álgebra Linear".into(),
             group: Some("Rascunhos".into()),
+            tags: vec!["Rascunhos".into(), "Matemática".into()],
             cover: CoverStyle::SolidColor {
                 color: ColorRgba::rgb(90, 40, 120),
             },
@@ -338,5 +417,39 @@ mod tests {
         .unwrap();
         assert_eq!(lib.summaries()[0].title, "Álgebra Linear");
         assert_eq!(lib.summaries()[0].group.as_deref(), Some("Rascunhos"));
+        assert_eq!(lib.summaries()[0].tags, vec!["Rascunhos", "Matemática"]);
+    }
+
+    #[test]
+    fn library_exports_and_imports_notebooks_with_unique_ids() {
+        let store = Arc::new(InMemoryNotebookStore::default());
+        let mut lib = LibraryViewModel::new(store).unwrap();
+        lib.dispatch(LibraryCommand::CreateNotebook {
+            title: "Partilha".into(),
+            group: None,
+            tags: Vec::new(),
+            cover: CoverStyle::default(),
+            paper_pattern: PaperPattern::Grid,
+            paper_age: 0.3,
+        })
+        .unwrap();
+        let original = lib.summaries()[0].clone();
+        let path =
+            std::env::temp_dir().join(format!("caderno_import_export_{}.cdnb", std::process::id()));
+        lib.export_notebook_to_path(&original.id, &path).unwrap();
+
+        let imported_id = lib.import_notebook_from_path(&path).unwrap();
+        assert_ne!(imported_id, original.id);
+        assert_eq!(lib.summaries().len(), 2);
+        assert_eq!(
+            lib.notebook(&imported_id).unwrap().paper_style.pattern,
+            PaperPattern::Grid
+        );
+
+        let store2 = Arc::new(InMemoryNotebookStore::default());
+        let mut lib2 = LibraryViewModel::new(store2).unwrap();
+        let id2 = lib2.import_notebook_from_path(&path).unwrap();
+        assert_eq!(lib2.notebook(&id2).unwrap().title, "Partilha");
+        let _ = std::fs::remove_file(path);
     }
 }

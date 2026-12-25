@@ -5,6 +5,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::page::{ColorRgba, Page, PageNumber, Stroke};
 
+/// Comprimento máximo (em caracteres) permitido para o nome de um caderno.
+pub const MAX_NOTEBOOK_TITLE_LEN: usize = 48;
+
+/// Limita e normaliza o título de um caderno para evitar que empurre a UI.
+pub fn clamp_notebook_title(title: &str) -> String {
+    title
+        .trim()
+        .chars()
+        .take(MAX_NOTEBOOK_TITLE_LEN)
+        .collect::<String>()
+}
+
+/// Normaliza uma lista de etiquetas (remove vazias, espaços extras e duplicados).
+pub fn normalize_tags(tags: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in tags {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
 /// Identificador único de um caderno.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NotebookId(pub String);
@@ -97,11 +124,29 @@ impl PaperStyle {
 
     /// Calcula a cor base do papel interpolando entre branco novo (`0.0`) e creme envelhecido (`1.0`).
     pub fn effective_base_color(&self) -> ColorRgba {
+        self.effective_base_color_for_theme(false)
+    }
+
+    /// Calcula a cor base do papel adaptada ao modo claro ou escuro.
+    pub fn effective_base_color_for_theme(&self, dark_mode: bool) -> ColorRgba {
         let t = self.paper_age.clamp(0.0, 1.0);
         let lerp = |a: u8, b: u8| -> u8 {
             (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
         };
-        ColorRgba::rgb(lerp(252, 238), lerp(251, 222), lerp(248, 184))
+        if dark_mode {
+            ColorRgba::rgb(lerp(42, 50), lerp(43, 46), lerp(48, 40))
+        } else {
+            ColorRgba::rgb(lerp(252, 238), lerp(251, 222), lerp(248, 184))
+        }
+    }
+
+    /// Calcula a cor das linhas de pauta adaptada ao modo claro ou escuro.
+    pub fn effective_line_color_for_theme(&self, dark_mode: bool) -> ColorRgba {
+        if dark_mode {
+            ColorRgba::rgba(130, 138, 152, 72)
+        } else {
+            self.line_color
+        }
     }
 }
 
@@ -138,8 +183,12 @@ pub struct Notebook {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// Campo legado mantido para compatibilidade retroativa com ficheiros antigos.
     #[serde(default)]
     pub group: Option<String>,
+    /// Etiquetas (múltiplos grupos) atribuídas ao caderno.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub cover: CoverStyle,
     /// Páginas 1-indexed armazenadas em ordem sequencial (sempre em número par >= 2).
     pub pages: Vec<Page>,
@@ -154,9 +203,10 @@ impl Notebook {
     pub fn new(id: NotebookId, title: impl Into<String>, cover: CoverStyle) -> Self {
         Self {
             id,
-            title: title.into(),
+            title: clamp_notebook_title(&title.into()),
             description: String::new(),
             group: None,
+            tags: Vec::new(),
             cover,
             pages: vec![
                 Page::new(PageNumber::new(1).expect("1 is non-zero")),
@@ -166,6 +216,18 @@ impl Notebook {
             paper_style: PaperStyle::default(),
             ghosting: GhostingConfig::default(),
         }
+    }
+
+    /// Garante que o campo legado `group` é migrado para `tags`.
+    pub fn migrate_legacy_group_to_tags(&mut self) {
+        if self.tags.is_empty() {
+            if let Some(g) = self.group.clone() {
+                self.tags = normalize_tags(vec![g]);
+            }
+        } else {
+            self.tags = normalize_tags(std::mem::take(&mut self.tags));
+        }
+        self.group = self.tags.first().cloned();
     }
 
     /// Total de páginas atualmente no caderno (sempre múltiplo de 2).
@@ -243,5 +305,21 @@ mod tests {
         let c_aged = aged.effective_base_color();
         assert!(c_fresh.b > c_aged.b);
         assert!(c_fresh.r >= c_aged.r);
+
+        let dark = aged.effective_base_color_for_theme(true);
+        assert!(dark.r < 80 && dark.g < 80 && dark.b < 80);
+    }
+
+    #[test]
+    fn clamp_title_and_normalize_tags_work() {
+        let long = "A".repeat(120);
+        assert_eq!(clamp_notebook_title(&long).chars().count(), MAX_NOTEBOOK_TITLE_LEN);
+        let tags = normalize_tags(vec![
+            " Estudos ".into(),
+            "".into(),
+            "estudos".into(),
+            "Música".into(),
+        ]);
+        assert_eq!(tags, vec!["Estudos", "Música"]);
     }
 }

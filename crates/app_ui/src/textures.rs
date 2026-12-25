@@ -1,4 +1,4 @@
-use core_model::ColorRgba;
+use core_model::{ColorRgba, ShelfTheme};
 use eframe::egui;
 
 #[inline]
@@ -87,60 +87,112 @@ pub fn generate_paper_texture_image(base: ColorRgba, noise_intensity: f32) -> eg
     }
 }
 
-/// Simula uma estante de madeira real no fundo da lista de cadernos.
-pub fn draw_bookshelf_wood_background(painter: &egui::Painter, rect: egui::Rect) {
-    // Fundo escuro de madeira atrás das prateleiras
-    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(54, 37, 25));
+/// Paleta de cores para cada tema de estante.
+#[derive(Debug, Clone, Copy)]
+pub struct ShelfPalette {
+    pub back_base: egui::Color32,
+    pub back_alt: egui::Color32,
+    pub seam: egui::Color32,
+    pub plank_fill: egui::Color32,
+    pub plank_top_highlight: egui::Color32,
+    pub plank_bottom_edge: egui::Color32,
+    pub title_color: egui::Color32,
+}
 
-    // Tábuas verticais sutis
+pub fn shelf_palette(theme: ShelfTheme) -> ShelfPalette {
+    match theme {
+        ShelfTheme::ClassicWood => ShelfPalette {
+            back_base: egui::Color32::from_rgb(56, 38, 26),
+            back_alt: egui::Color32::from_rgb(62, 43, 30),
+            seam: egui::Color32::from_rgb(36, 24, 16),
+            plank_fill: egui::Color32::from_rgb(96, 65, 42),
+            plank_top_highlight: egui::Color32::from_rgb(138, 96, 62),
+            plank_bottom_edge: egui::Color32::from_rgb(58, 38, 24),
+            title_color: egui::Color32::from_rgb(248, 238, 218),
+        },
+        ShelfTheme::DarkWalnut => ShelfPalette {
+            back_base: egui::Color32::from_rgb(30, 22, 18),
+            back_alt: egui::Color32::from_rgb(36, 26, 21),
+            seam: egui::Color32::from_rgb(18, 13, 10),
+            plank_fill: egui::Color32::from_rgb(56, 38, 28),
+            plank_top_highlight: egui::Color32::from_rgb(92, 66, 48),
+            plank_bottom_edge: egui::Color32::from_rgb(28, 19, 14),
+            title_color: egui::Color32::from_rgb(240, 228, 208),
+        },
+        ShelfTheme::LightOak => ShelfPalette {
+            back_base: egui::Color32::from_rgb(142, 108, 76),
+            back_alt: egui::Color32::from_rgb(152, 116, 82),
+            seam: egui::Color32::from_rgb(112, 82, 56),
+            plank_fill: egui::Color32::from_rgb(176, 138, 96),
+            plank_top_highlight: egui::Color32::from_rgb(208, 174, 130),
+            plank_bottom_edge: egui::Color32::from_rgb(122, 90, 58),
+            title_color: egui::Color32::from_rgb(44, 30, 18),
+        },
+        ShelfTheme::Slate => ShelfPalette {
+            back_base: egui::Color32::from_rgb(34, 40, 48),
+            back_alt: egui::Color32::from_rgb(40, 47, 56),
+            seam: egui::Color32::from_rgb(22, 26, 32),
+            plank_fill: egui::Color32::from_rgb(58, 66, 78),
+            plank_top_highlight: egui::Color32::from_rgb(92, 104, 120),
+            plank_bottom_edge: egui::Color32::from_rgb(30, 35, 42),
+            title_color: egui::Color32::from_rgb(232, 238, 246),
+        },
+    }
+}
+
+/// Desenha o fundo de madeira/ardósia da estante (as prateleiras são desenhadas por linha
+/// para que cada título fique sempre por cima da tábua de suporte).
+pub fn draw_bookshelf_wood_background(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    theme: ShelfTheme,
+) {
+    let pal = shelf_palette(theme);
+    painter.rect_filled(rect, 0.0, pal.back_base);
+
     let plank_w = 140.0;
     let mut x = rect.left();
     let mut idx = 0usize;
     while x < rect.right() {
         let next_x = (x + plank_w).min(rect.right());
-        let shade = if idx % 2 == 0 { 0 } else { 5 };
+        let color = if idx % 2 == 0 {
+            pal.back_base
+        } else {
+            pal.back_alt
+        };
         let plank_rect = egui::Rect::from_min_max(
             egui::pos2(x, rect.top()),
             egui::pos2(next_x, rect.bottom()),
         );
-        painter.rect_filled(
-            plank_rect,
-            0.0,
-            egui::Color32::from_rgb(56 + shade, 38 + shade, 26 + shade),
-        );
+        painter.rect_filled(plank_rect, 0.0, color);
         painter.line_segment(
             [egui::pos2(next_x, rect.top()), egui::pos2(next_x, rect.bottom())],
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 24, 16)),
+            egui::Stroke::new(1.0, pal.seam),
         );
         x = next_x;
         idx += 1;
     }
-
-    // Prateleiras horizontais de madeira
-    let shelf_spacing = 278.0;
-    let mut sy = rect.top() + 276.0;
-    while sy < rect.bottom() {
-        let ledge = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), sy),
-            egui::pos2(rect.right(), sy + 18.0),
-        );
-        painter.rect_filled(ledge, 0.0, egui::Color32::from_rgb(92, 62, 40));
-        painter.line_segment(
-            [egui::pos2(rect.left(), sy), egui::pos2(rect.right(), sy)],
-            egui::Stroke::new(1.5, egui::Color32::from_rgb(126, 88, 58)),
-        );
-        let shadow = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), sy + 18.0),
-            egui::pos2(rect.right(), sy + 30.0),
-        );
-        painter.rect_filled(shadow, 0.0, egui::Color32::from_black_alpha(75));
-        sy += shelf_spacing;
-    }
 }
 
-/// Simula uma mesa de madeira quente por trás do caderno aberto.
-pub fn draw_wooden_desk_background(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(76, 52, 35));
+/// Simula uma mesa de madeira quente (ou escura no modo escuro) por trás do caderno aberto.
+pub fn draw_wooden_desk_background(painter: &egui::Painter, rect: egui::Rect, dark_mode: bool) {
+    let base_rgb: (i16, i16, i16) = if dark_mode { (34, 30, 28) } else { (78, 54, 36) };
+    let seam_col = if dark_mode {
+        egui::Color32::from_rgb(20, 18, 17)
+    } else {
+        egui::Color32::from_rgb(48, 32, 20)
+    };
+    let grain_col = if dark_mode {
+        egui::Color32::from_rgba_unmultiplied(18, 16, 15, 50)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(46, 30, 18, 45)
+    };
+
+    painter.rect_filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgb(base_rgb.0 as u8, base_rgb.1 as u8, base_rgb.2 as u8),
+    );
 
     let plank_h = 84.0;
     let mut y = rect.top();
@@ -154,29 +206,28 @@ pub fn draw_wooden_desk_background(painter: &egui::Painter, rect: egui::Rect) {
         } else {
             -3
         };
-        let r = (78i16 + delta) as u8;
-        let g = (54i16 + delta) as u8;
-        let b = (36i16 + delta) as u8;
+        let r = (base_rgb.0 + delta).clamp(0, 255) as u8;
+        let g = (base_rgb.1 + delta).clamp(0, 255) as u8;
+        let b = (base_rgb.2 + delta).clamp(0, 255) as u8;
         let plank_rect = egui::Rect::from_min_max(
             egui::pos2(rect.left(), y),
             egui::pos2(rect.right(), next_y),
         );
         painter.rect_filled(plank_rect, 0.0, egui::Color32::from_rgb(r, g, b));
 
-        // Veios horizontais sutis da madeira
         for grain in 1..=3 {
             let gy = y + plank_h * (grain as f32 * 0.25);
             if gy < next_y {
                 painter.line_segment(
                     [egui::pos2(rect.left(), gy), egui::pos2(rect.right(), gy)],
-                    egui::Stroke::new(0.8, egui::Color32::from_rgba_unmultiplied(46, 30, 18, 45)),
+                    egui::Stroke::new(0.8, grain_col),
                 );
             }
         }
 
         painter.line_segment(
             [egui::pos2(rect.left(), next_y), egui::pos2(rect.right(), next_y)],
-            egui::Stroke::new(1.2, egui::Color32::from_rgb(48, 32, 20)),
+            egui::Stroke::new(1.2, seam_col),
         );
         y = next_y;
         idx += 1;

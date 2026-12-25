@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use core_model::{
-    ColorRgba, CoverStyle, NotebookId, PageNumber, PaperPattern, Stroke, StrokeId, StrokePoint,
+    ColorRgba, CoverStyle, MAX_NOTEBOOK_TITLE_LEN, NotebookId, PageNumber, PaperPattern, Stroke,
+    StrokeId, StrokePoint, clamp_notebook_title, normalize_tags,
 };
 use core_vm::{smooth_stroke_points, LibraryCommand, LibraryViewModel, NotebookSummary};
 use eframe::egui;
@@ -41,7 +42,8 @@ pub struct CoverEditorDraft {
     pub open: bool,
     pub editing_id: Option<NotebookId>,
     pub title: String,
-    pub group: String,
+    pub tags: Vec<String>,
+    pub new_tag_input: String,
     pub kind: CoverKindChoice,
     pub base_color: [u8; 3],
     pub drawing_strokes: Vec<Stroke>,
@@ -59,7 +61,8 @@ impl Default for CoverEditorDraft {
             open: false,
             editing_id: None,
             title: "Novo Caderno".to_string(),
-            group: String::new(),
+            tags: Vec::new(),
+            new_tag_input: String::new(),
             kind: CoverKindChoice::Solid,
             base_color: [46, 86, 122],
             drawing_strokes: Vec::new(),
@@ -79,7 +82,8 @@ impl CoverEditorDraft {
             open: true,
             editing_id: Some(summary.id.clone()),
             title: summary.title.clone(),
-            group: summary.group.clone().unwrap_or_default(),
+            tags: summary.tags.clone(),
+            new_tag_input: String::new(),
             paper_pattern: summary.paper_pattern,
             ..Default::default()
         };
@@ -130,7 +134,7 @@ pub struct NotebookInfoModal {
     pub open: bool,
     pub id: NotebookId,
     pub title: String,
-    pub group: Option<String>,
+    pub tags: Vec<String>,
     pub pattern: PaperPattern,
     pub page_count: usize,
     pub last_edited_page: PageNumber,
@@ -156,8 +160,8 @@ pub fn draw_info_modal(
         .show(ctx, |ui| {
             ui.strong(&modal.title);
             ui.separator();
-            if let Some(grp) = &modal.group {
-                ui.label(format!("Grupo: {grp}"));
+            if !modal.tags.is_empty() {
+                ui.label(format!("Etiquetas: {}", modal.tags.join(", ")));
             }
             ui.label(format!("Tipo de marcação: {}", pattern_label(modal.pattern)));
             ui.label(format!("Total de páginas: {}", modal.page_count));
@@ -218,27 +222,66 @@ pub fn draw_cover_editor_modal(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Nome:");
-                ui.text_edit_singleline(&mut draft.title);
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.title)
+                        .char_limit(MAX_NOTEBOOK_TITLE_LEN)
+                        .desired_width(220.0),
+                );
+                ui.weak(format!(
+                    "{}/{}",
+                    draft.title.chars().count(),
+                    MAX_NOTEBOOK_TITLE_LEN
+                ));
             });
 
+            ui.label("Etiquetas:");
             ui.horizontal(|ui| {
-                ui.label("Grupo (opcional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.group)
-                        .hint_text("Ex.: Rascunhos, Música, Estudos")
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut draft.new_tag_input)
+                        .hint_text("Ex.: Estudos, Música, Projeto")
                         .desired_width(180.0),
                 );
+                let add_clicked = ui.button("+ Adicionar").clicked()
+                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if add_clicked {
+                    let parts: Vec<String> = draft
+                        .new_tag_input
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    draft.tags.extend(parts);
+                    draft.tags = normalize_tags(std::mem::take(&mut draft.tags));
+                    draft.new_tag_input.clear();
+                }
             });
+            if !draft.tags.is_empty() {
+                let mut to_remove: Option<usize> = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Atribuídas:");
+                    for (idx, tag) in draft.tags.iter().enumerate() {
+                        if ui.small_button(format!("{tag} ×")).clicked() {
+                            to_remove = Some(idx);
+                        }
+                    }
+                });
+                if let Some(idx) = to_remove {
+                    draft.tags.remove(idx);
+                }
+            }
             if !existing_groups.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak("Existentes:");
-                    for grp in &existing_groups {
-                        if ui.small_button(grp).clicked() {
-                            draft.group = grp.clone();
+                    for tag in &existing_groups {
+                        let active = draft.tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+                        if ui.selectable_label(active, tag).clicked() {
+                            if active {
+                                draft.tags.retain(|t| !t.eq_ignore_ascii_case(tag));
+                            } else {
+                                draft.tags.push(tag.clone());
+                                draft.tags = normalize_tags(std::mem::take(&mut draft.tags));
+                            }
                         }
-                    }
-                    if !draft.group.is_empty() && ui.small_button("Sem grupo").clicked() {
-                        draft.group.clear();
                     }
                 });
             }
@@ -336,6 +379,8 @@ pub fn draw_cover_editor_modal(
                                     color: ColorRgba::rgb(pr, pg, pb),
                                     width: 2.5,
                                     smooth: true,
+                                    is_highlighter: false,
+                                    filled: false,
                                     points: pts,
                                 });
                             }
@@ -406,28 +451,31 @@ pub fn draw_cover_editor_modal(
         let title = if draft.title.trim().is_empty() {
             "Caderno Sem Título".to_string()
         } else {
-            draft.title.trim().to_string()
+            clamp_notebook_title(&draft.title)
         };
-        let group = {
-            let trimmed = draft.group.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        };
+        let extra: Vec<String> = draft
+            .new_tag_input
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        draft.tags.extend(extra);
+        let tags = normalize_tags(std::mem::take(&mut draft.tags));
+        let group = tags.first().cloned();
         let cover = draft.build_cover_style();
         if let Some(id) = draft.editing_id.clone() {
             let _ = library.dispatch(LibraryCommand::UpdateNotebookMeta {
                 id,
                 title,
                 group,
+                tags,
                 cover,
             });
         } else {
             let _ = library.dispatch(LibraryCommand::CreateNotebook {
                 title,
                 group,
+                tags,
                 cover,
                 paper_pattern: draft.paper_pattern,
                 paper_age: draft.paper_age,
