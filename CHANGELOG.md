@@ -4,6 +4,18 @@ Todas as alterações relevantes do **Caderno Digital** são documentadas neste 
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/) e o projeto segue
 [Versionamento Semântico](https://semver.org/lang/pt/).
 
+## [0.3.0] - 2026-12-27
+
+### Adicionado
+- **Navegação página a página em modo único**: as setas `←` / `→` avançam e retrocedem uma página de cada vez na vista de página única, sincronizadas com a página em foco.
+- **Tamanho lógico fixo com escala uniforme**: as páginas têm dimensões lógicas fixas ajustadas ao maior caderno existente (900×930), escaladas uniformemente em qualquer janela ou monitor para não cortar notas antigas e aproveitar melhor o ecrã.
+- **Copiar/colar seleção em modo de transformação**: `Ctrl+C` copia traços, textos, tabelas e imagens selecionados; `Ctrl+V` cola-os noutra página diretamente em modo de transformação (mover, escalar, rodar), com novos IDs e suporte a Undo/Redo. Também disponível no menu Editar, menu de contexto e barra de ferramentas.
+- **Transformação de tabelas** no modo Transformar (`Ctrl+T`).
+
+### Corrigido
+- **Atalhos `Ctrl+C` / `Ctrl+V`**: passam a funcionar mesmo quando o backend converte as teclas em eventos de clipboard do sistema, incluindo o fallback para colar imagens quando o clipboard não tem texto.
+- **Exportação PDF**: dimensões e escala uniformes de acordo com o novo formato lógico da página.
+
 ## [0.2.0] - 2026-12-25
 
 ### Adicionado
