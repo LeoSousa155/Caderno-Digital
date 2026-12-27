@@ -21,7 +21,7 @@
 ## Funcionalidades
 
 - **Estante e Etiquetas de Cadernos**: Organização visual em estante de madeira com pesquisa por nome, reordenação por setas laterais, capas customizáveis (cor sólida, desenho vetorial ou imagem), etiquetas múltiplas por caderno, filtragem por etiqueta, importação/exportação de cadernos e exportação para PDF.
-- **Vista Dupla e Página Única**: Paginação 1-indexed com criação automática de pares de páginas, textura procedural de papel, efeito sutil de *ghosting* do verso da folha e animação de abertura e viragem de página. O modo de página única adapta-se automaticamente em janelas estreitas ou em *split screen*.
+- **Vista Dupla e Página Única**: Paginação 1-indexed com criação automática de pares de páginas, dimensões lógicas fixas (ajustadas ao maior caderno existente) com escala uniforme automática ao espaço disponível, textura procedural de papel, efeito sutil de *ghosting* do verso da folha e animação de abertura e viragem de página. O modo de página única adapta-se automaticamente em janelas estreitas ou em *split screen* e navega uma página de cada vez.
 - **Personalização de Papel e Modo Escuro**: Suporte a folhas **Pautadas**, **Quadriculadas**, **Pontilhadas**, **Partitura (Musical)**, **Isométricas**, **Método Cornell** e **Em branco**, com ajuste de idade do papel, ruído/fibras, espaçamento entre linhas, margem, temas de papel (incluindo variantes escuras) e temas de aparência da estante.
 - **Ferramentas de Escrita e Desenho**:
   - **Caneta** com suavização Catmull-Rom, espessura configurável e paleta de cores favoritas.
@@ -31,7 +31,7 @@
   - **Tabela Automática**: define linhas e colunas na barra, desenha a tabela na folha e redimensiona células arrastando as divisórias.
   - **Inserção de Imagens**: a partir do *clipboard*, de um botão na barra ou do menu de contexto.
   - **Texto por Teclado**: fontes do sistema, tamanho, cor, negrito, sublinhado, riscado, links externos clicáveis e caixa de seleção com alças para mover e redimensionar mesmo durante a edição.
-- **Seleção, Transformação e Movimentação**: Seleção por retângulo, seleção por laço, `Ctrl+A`, ferramenta **Mover**, transformação com `Ctrl+T` (mover, rodar e escalar) e histórico completo de **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- **Seleção, Transformação e Movimentação**: Seleção por retângulo, seleção por laço, `Ctrl+A`, ferramenta **Mover**, copiar/colar seleção entre páginas (`Ctrl+C` / `Ctrl+V`, colando diretamente em modo de transformação), transformação com `Ctrl+T` (mover, rodar e escalar) e histórico completo de **Undo / Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Guardar e Exportar**: autosave configurável, indicador de alterações por guardar, feedback visual ao guardar, formato binário compacto `.cdnb` (com compressão Deflate e leitura retrocompatível de JSON legado) e exportação de páginas individuais, seleção ou caderno completo para PDF.
 - **Definições, Idiomas e Ajuda**: janela de Definições com autosave, temas e seletor de idioma (**Português**, **English**, **Español**), além de menu de Ajuda com guia de utilização e atalhos.
 - **Atualizações Automáticas**: Verificação de novas versões no GitHub Releases com notificação integrada na aplicação e registo persistente da versão instalada.
@@ -50,7 +50,8 @@
 | `L` | Seleção por Laço |
 | `M` | Mover elementos selecionados |
 | `Ctrl+S` | Guardar caderno |
-| `Ctrl+V` | Colar imagem do clipboard |
+| `Ctrl+C` / `Ctrl+V` | Copiar / colar seleção entre páginas (em modo de transformação) |
+| `Ctrl+V` (sem seleção copiada) | Colar imagem do clipboard |
 | `Ctrl+T` | Transformar seleção (mover, rodar, escalar) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Desfazer / Refazer |
 | `Ctrl+A` / `Del` | Selecionar tudo na página / Apagar seleção |

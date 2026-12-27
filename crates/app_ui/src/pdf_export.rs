@@ -2,15 +2,20 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use core_model::{Notebook, Page, PageNumber, PaperStyle, Stroke, TextBlock};
+use core_model::{
+    Notebook, Page, PageNumber, PaperStyle, Stroke, TextBlock, PAGE_LOGICAL_HEIGHT,
+    PAGE_LOGICAL_WIDTH,
+};
 use core_vm::{is_arrow_stroke, smooth_stroke_points};
 use eframe::egui;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-/// Dimensões de uma folha A4 em pontos PDF (1/72 de polegada).
-const PAGE_W: f32 = 595.28;
-const PAGE_H: f32 = 841.89;
+/// Fator de conversão das coordenadas lógicas (96 DPI) para pontos PDF (72 DPI).
+const PDF_LOGICAL_TO_POINTS: f32 = 0.75;
+/// Dimensões da folha PDF, proporcionais às dimensões lógicas fixas da página.
+const PAGE_W: f32 = PAGE_LOGICAL_WIDTH * PDF_LOGICAL_TO_POINTS;
+const PAGE_H: f32 = PAGE_LOGICAL_HEIGHT * PDF_LOGICAL_TO_POINTS;
 
 const FONT_RESOURCES: [(&str, &str); 6] = [
     ("F1", "Helvetica"),
@@ -96,7 +101,7 @@ fn pdf_color(c: core_model::ColorRgba) -> String {
 }
 
 fn pdf_y(y: f32) -> f32 {
-    PAGE_H - y
+    PAGE_LOGICAL_HEIGHT - y
 }
 
 /// Converte texto UTF-8 para uma string literal PDF em WinAnsi/Latin-1.
@@ -335,6 +340,16 @@ fn build_page_content(page: &Page, paper: &PaperStyle) -> Vec<u8> {
         fmt(PAGE_H)
     ));
 
+    // O conteúdo é guardado em coordenadas lógicas fixas; a matriz abaixo
+    // converte-as para os pontos PDF (72 DPI) de forma uniforme e consistente.
+    let sx = PAGE_W / PAGE_LOGICAL_WIDTH;
+    let sy = PAGE_H / PAGE_LOGICAL_HEIGHT;
+    cmd.push_str(&format!(
+        "q {} 0 0 {} 0 0 cm\n",
+        fmt(sx),
+        fmt(sy)
+    ));
+
     for stroke in page.layers.strokes.iter().filter(|s| s.is_highlighter) {
         draw_stroke(&mut cmd, stroke);
     }
@@ -380,6 +395,7 @@ fn build_page_content(page: &Page, paper: &PaperStyle) -> Vec<u8> {
     for block in &page.layers.text_blocks {
         draw_text_block(&mut cmd, block);
     }
+    cmd.push_str("Q\n");
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     let _ = encoder.write_all(cmd.as_bytes());

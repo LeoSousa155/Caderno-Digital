@@ -320,4 +320,20 @@ impl Strings {
             Language::Es => "Pegar Imagen (Ctrl+V)",
         }
     }
+
+    pub fn copy_selection(&self) -> &'static str {
+        match self.lang {
+            Language::Pt => "Copiar seleção (Ctrl+C)",
+            Language::En => "Copy selection (Ctrl+C)",
+            Language::Es => "Copiar selección (Ctrl+C)",
+        }
+    }
+
+    pub fn paste_selection(&self) -> &'static str {
+        match self.lang {
+            Language::Pt => "Colar (Ctrl+V)",
+            Language::En => "Paste (Ctrl+V)",
+            Language::Es => "Pegar (Ctrl+V)",
+        }
+    }
 }

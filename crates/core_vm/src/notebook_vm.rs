@@ -124,6 +124,24 @@ impl SelectionState {
     }
 }
 
+/// Conteúdo copiado da seleção atual para a área de transferência interna.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ClipboardContent {
+    pub strokes: Vec<Stroke>,
+    pub texts: Vec<TextBlock>,
+    pub tables: Vec<TableElement>,
+    pub images: Vec<PageImage>,
+}
+
+impl ClipboardContent {
+    pub fn is_empty(&self) -> bool {
+        self.strokes.is_empty()
+            && self.texts.is_empty()
+            && self.tables.is_empty()
+            && self.images.is_empty()
+    }
+}
+
 /// Comandos/intenções enviados pela View para o `NotebookViewModel`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotebookCommand {
@@ -192,6 +210,10 @@ pub enum NotebookCommand {
     MoveSelection {
         dx: f32,
         dy: f32,
+    },
+    CopySelection,
+    PasteClipboard {
+        page: PageNumber,
     },
     DeleteSelection,
     ClearSelection,
@@ -332,6 +354,13 @@ enum EditAction {
         tables: Vec<TableElement>,
         images: Vec<PageImage>,
     },
+    AddMixed {
+        page: PageNumber,
+        strokes: Vec<Stroke>,
+        texts: Vec<TextBlock>,
+        tables: Vec<TableElement>,
+        images: Vec<PageImage>,
+    },
     AddTable {
         page: PageNumber,
         table: TableElement,
@@ -360,6 +389,8 @@ enum EditAction {
         new_strokes: Vec<Stroke>,
         old_texts: Vec<TextBlock>,
         new_texts: Vec<TextBlock>,
+        old_tables: Vec<TableElement>,
+        new_tables: Vec<TableElement>,
         old_images: Vec<PageImage>,
         new_images: Vec<PageImage>,
     },
@@ -500,6 +531,7 @@ pub struct NotebookViewModel {
     active_tool: ToolKind,
     favorite_colors: Vec<ColorRgba>,
     selection: SelectionState,
+    clipboard: ClipboardContent,
     last_created_text_id: Option<TextBlockId>,
     page_turn_animation_enabled: bool,
     undo_stack: Vec<EditAction>,
@@ -572,6 +604,7 @@ impl NotebookViewModel {
                 ColorRgba::rgb(108, 52, 131), // Roxo
             ],
             selection: SelectionState::default(),
+            clipboard: ClipboardContent::default(),
             last_created_text_id: None,
             page_turn_animation_enabled: true,
             undo_stack: Vec::new(),
@@ -648,6 +681,15 @@ impl NotebookViewModel {
 
     pub fn selection(&self) -> &SelectionState {
         &self.selection
+    }
+
+    /// Indica se existe uma seleção copiada pronta a colar noutra página.
+    pub fn has_clipboard_content(&self) -> bool {
+        !self.clipboard.is_empty()
+    }
+
+    pub fn clipboard(&self) -> &ClipboardContent {
+        &self.clipboard
     }
 
     pub fn take_last_created_text_id(&mut self) -> Option<TextBlockId> {
@@ -1075,6 +1117,103 @@ impl NotebookViewModel {
                     }
                 }
             }
+            NotebookCommand::CopySelection => {
+                if let Some(page) = self.selection.page {
+                    if let Some(p) = self.notebook.page(page) {
+                        let strokes = p
+                            .layers
+                            .strokes
+                            .iter()
+                            .filter(|s| self.selection.strokes.contains(&s.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let texts = p
+                            .layers
+                            .text_blocks
+                            .iter()
+                            .filter(|t| self.selection.texts.contains(&t.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let tables = p
+                            .layers
+                            .tables
+                            .iter()
+                            .filter(|t| self.selection.tables.contains(&t.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let images = p
+                            .layers
+                            .images
+                            .iter()
+                            .filter(|i| self.selection.images.contains(&i.id))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let content = ClipboardContent {
+                            strokes,
+                            texts,
+                            tables,
+                            images,
+                        };
+                        if !content.is_empty() {
+                            self.clipboard = content;
+                        }
+                    }
+                }
+            }
+            NotebookCommand::PasteClipboard { page } => {
+                if self.clipboard.is_empty() {
+                    return Ok(());
+                }
+                self.notebook.ensure_pair_for_page(page);
+                let mut new_strokes = Vec::with_capacity(self.clipboard.strokes.len());
+                for mut stroke in self.clipboard.strokes.clone() {
+                    stroke.id = StrokeId(self.next_stroke_id);
+                    self.next_stroke_id += 1;
+                    new_strokes.push(stroke);
+                }
+                let mut new_texts = Vec::with_capacity(self.clipboard.texts.len());
+                for mut text in self.clipboard.texts.clone() {
+                    text.id = TextBlockId(self.next_text_id);
+                    self.next_text_id += 1;
+                    new_texts.push(text);
+                }
+                let mut new_tables = Vec::with_capacity(self.clipboard.tables.len());
+                for mut table in self.clipboard.tables.clone() {
+                    table.id = TableId(self.next_table_id);
+                    self.next_table_id += 1;
+                    new_tables.push(table);
+                }
+                let mut new_images = Vec::with_capacity(self.clipboard.images.len());
+                for mut image in self.clipboard.images.clone() {
+                    image.id = ImageId(self.next_image_id);
+                    self.next_image_id += 1;
+                    new_images.push(image);
+                }
+                if new_strokes.is_empty()
+                    && new_texts.is_empty()
+                    && new_tables.is_empty()
+                    && new_images.is_empty()
+                {
+                    return Ok(());
+                }
+                let selection = SelectionState {
+                    page: Some(page),
+                    strokes: new_strokes.iter().map(|s| s.id).collect(),
+                    texts: new_texts.iter().map(|t| t.id).collect(),
+                    tables: new_tables.iter().map(|t| t.id).collect(),
+                    images: new_images.iter().map(|i| i.id).collect(),
+                };
+                self.apply_action(EditAction::AddMixed {
+                    page,
+                    strokes: new_strokes,
+                    texts: new_texts,
+                    tables: new_tables,
+                    images: new_images,
+                });
+                self.selection = selection;
+                self.notebook.mark_page_edited(page);
+                self.mark_dirty();
+            }
             NotebookCommand::DeleteSelection => {
                 if let Some(page) = self.selection.page {
                     let sel_strokes = self.selection.strokes.clone();
@@ -1331,8 +1470,13 @@ impl NotebookViewModel {
             } => {
                 let sel_strokes = self.selection.strokes.clone();
                 let sel_texts = self.selection.texts.clone();
+                let sel_tables = self.selection.tables.clone();
                 let sel_images = self.selection.images.clone();
-                if sel_strokes.is_empty() && sel_texts.is_empty() && sel_images.is_empty() {
+                if sel_strokes.is_empty()
+                    && sel_texts.is_empty()
+                    && sel_tables.is_empty()
+                    && sel_images.is_empty()
+                {
                     return Ok(());
                 }
                 let cos_a = angle_rad.cos();
@@ -1349,6 +1493,8 @@ impl NotebookViewModel {
                 let mut new_strokes = Vec::new();
                 let mut old_texts = Vec::new();
                 let mut new_texts = Vec::new();
+                let mut old_tables = Vec::new();
+                let mut new_tables = Vec::new();
                 let mut old_images = Vec::new();
                 let mut new_images = Vec::new();
                 if let Some(p) = self.notebook.page(page) {
@@ -1378,6 +1524,33 @@ impl NotebookViewModel {
                             new_texts.push(nt);
                         }
                     }
+                    for tbl in &p.layers.tables {
+                        if sel_tables.contains(&tbl.id) {
+                            old_tables.push(tbl.clone());
+                            let mut nt = tbl.clone();
+                            let old_w = tbl.total_width();
+                            let old_h = tbl.total_height();
+                            let (ncx, ncy) =
+                                tx_pt(tbl.x + old_w * 0.5, tbl.y + old_h * 0.5);
+                            let sx_abs = scale_x.abs().max(0.05);
+                            let sy_abs = scale_y.abs().max(0.05);
+                            let new_w = (old_w * sx_abs).max(20.0);
+                            let new_h = (old_h * sy_abs).max(20.0);
+                            nt.col_widths = tbl
+                                .col_widths
+                                .iter()
+                                .map(|w| (w * sx_abs).max(4.0))
+                                .collect();
+                            nt.row_heights = tbl
+                                .row_heights
+                                .iter()
+                                .map(|h| (h * sy_abs).max(4.0))
+                                .collect();
+                            nt.x = ncx - new_w * 0.5;
+                            nt.y = ncy - new_h * 0.5;
+                            new_tables.push(nt);
+                        }
+                    }
                     for img in &p.layers.images {
                         if sel_images.contains(&img.id) {
                             old_images.push(img.clone());
@@ -1394,13 +1567,19 @@ impl NotebookViewModel {
                         }
                     }
                 }
-                if !old_strokes.is_empty() || !old_texts.is_empty() || !old_images.is_empty() {
+                if !old_strokes.is_empty()
+                    || !old_texts.is_empty()
+                    || !old_tables.is_empty()
+                    || !old_images.is_empty()
+                {
                     self.apply_action(EditAction::ReplaceSelectedGeometry {
                         page,
                         old_strokes,
                         new_strokes,
                         old_texts,
                         new_texts,
+                        old_tables,
+                        new_tables,
                         old_images,
                         new_images,
                     });
@@ -1684,6 +1863,21 @@ impl NotebookViewModel {
                         .retain(|img| !images.iter().any(|r| r.id == img.id));
                 }
             }
+            EditAction::AddMixed {
+                page,
+                strokes,
+                texts,
+                tables,
+                images,
+            } => {
+                self.notebook.ensure_pair_for_page(*page);
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers.strokes.extend(strokes.iter().cloned());
+                    p.layers.text_blocks.extend(texts.iter().cloned());
+                    p.layers.tables.extend(tables.iter().cloned());
+                    p.layers.images.extend(images.iter().cloned());
+                }
+            }
             EditAction::AddTable { page, table } => {
                 self.notebook.ensure_pair_for_page(*page);
                 if let Some(p) = self.notebook.page_mut(*page) {
@@ -1730,6 +1924,7 @@ impl NotebookViewModel {
                 page,
                 new_strokes,
                 new_texts,
+                new_tables,
                 new_images,
                 ..
             } => {
@@ -1741,6 +1936,11 @@ impl NotebookViewModel {
                     }
                     for nt in new_texts {
                         if let Some(t) = p.layers.text_blocks.iter_mut().find(|t| t.id == nt.id) {
+                            *t = nt.clone();
+                        }
+                    }
+                    for nt in new_tables {
+                        if let Some(t) = p.layers.tables.iter_mut().find(|t| t.id == nt.id) {
                             *t = nt.clone();
                         }
                     }
@@ -1891,6 +2091,29 @@ impl NotebookViewModel {
                 }
                 action.clone()
             }
+            EditAction::AddMixed {
+                page,
+                strokes,
+                texts,
+                tables,
+                images,
+            } => {
+                if let Some(p) = self.notebook.page_mut(*page) {
+                    p.layers
+                        .strokes
+                        .retain(|s| !strokes.iter().any(|a| a.id == s.id));
+                    p.layers
+                        .text_blocks
+                        .retain(|t| !texts.iter().any(|a| a.id == t.id));
+                    p.layers
+                        .tables
+                        .retain(|t| !tables.iter().any(|a| a.id == t.id));
+                    p.layers
+                        .images
+                        .retain(|i| !images.iter().any(|a| a.id == i.id));
+                }
+                action.clone()
+            }
             EditAction::AddTable { page, table } => {
                 if let Some(p) = self.notebook.page_mut(*page) {
                     p.layers.tables.retain(|t| t.id != table.id);
@@ -1939,6 +2162,7 @@ impl NotebookViewModel {
                 page,
                 old_strokes,
                 old_texts,
+                old_tables,
                 old_images,
                 ..
             } => {
@@ -1950,6 +2174,11 @@ impl NotebookViewModel {
                     }
                     for ot in old_texts {
                         if let Some(t) = p.layers.text_blocks.iter_mut().find(|t| t.id == ot.id) {
+                            *t = ot.clone();
+                        }
+                    }
+                    for ot in old_tables {
+                        if let Some(t) = p.layers.tables.iter_mut().find(|t| t.id == ot.id) {
                             *t = ot.clone();
                         }
                     }
@@ -2540,5 +2769,193 @@ mod tests {
         assert!((vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x - (-5.0)).abs() < 0.01);
         vm.dispatch(NotebookCommand::Undo).unwrap();
         assert!((vm.notebook().page(p1).unwrap().layers.strokes[0].points[0].x - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn copy_selection_to_clipboard_and_paste_on_another_page_with_undo() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-clip"),
+            "Clipboard",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+        let p3 = PageNumber::new(3).unwrap();
+
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: vec![
+                StrokePoint { x: 10.0, y: 10.0, pressure: 1.0 },
+                StrokePoint { x: 60.0, y: 40.0, pressure: 1.0 },
+            ],
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::AddTextBox {
+            page: p1,
+            x: 40.0,
+            y: 80.0,
+            width: 150.0,
+            content: "Copiar".into(),
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        vm.dispatch(NotebookCommand::CopySelection).unwrap();
+        assert!(vm.has_clipboard_content());
+        assert_eq!(vm.clipboard().strokes.len(), 1);
+        assert_eq!(vm.clipboard().texts.len(), 1);
+
+        vm.dispatch(NotebookCommand::PasteClipboard { page: p3 }).unwrap();
+        let page3 = vm.notebook().page(p3).unwrap();
+        assert_eq!(page3.layers.strokes.len(), 1);
+        assert_eq!(page3.layers.text_blocks.len(), 1);
+        assert_eq!(page3.layers.strokes[0].points[0].x, 10.0);
+        assert_eq!(page3.layers.text_blocks[0].content, "Copiar");
+        // Novos IDs para não colidirem com a origem.
+        assert_ne!(page3.layers.strokes[0].id, vm.notebook().page(p1).unwrap().layers.strokes[0].id);
+        assert_ne!(page3.layers.text_blocks[0].id, vm.notebook().page(p1).unwrap().layers.text_blocks[0].id);
+        assert_eq!(vm.selection().page, Some(p3));
+        assert_eq!(vm.selection().strokes.len(), 1);
+
+        // Undo remove apenas o conteúdo colado.
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert!(vm.notebook().page(p3).unwrap().layers.strokes.is_empty());
+        assert!(vm.notebook().page(p3).unwrap().layers.text_blocks.is_empty());
+        assert_eq!(vm.notebook().page(p1).unwrap().layers.strokes.len(), 1);
+    }
+
+    #[test]
+    fn copy_and_paste_selection_includes_tables_and_images_with_fresh_ids() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-clip-mixed"),
+            "Clipboard Misto",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+        let p4 = PageNumber::new(4).unwrap();
+
+        vm.dispatch(NotebookCommand::AddTable {
+            page: p1,
+            x: 20.0,
+            y: 30.0,
+            width: 200.0,
+            height: 120.0,
+            rows: 2,
+            cols: 3,
+            color: ColorRgba::rgb(10, 20, 30),
+            stroke_width: 1.5,
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::AddImage {
+            page: p1,
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 80.0,
+            png_bytes: vec![1, 2, 3],
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        assert!(vm.selection().tables.len() == 1);
+        assert!(vm.selection().images.len() == 1);
+
+        vm.dispatch(NotebookCommand::CopySelection).unwrap();
+        assert_eq!(vm.clipboard().tables.len(), 1);
+        assert_eq!(vm.clipboard().images.len(), 1);
+
+        vm.dispatch(NotebookCommand::PasteClipboard { page: p4 }).unwrap();
+        let p4_orig_table = vm.notebook().page(p1).unwrap().layers.tables[0].id;
+        let p4_orig_image = vm.notebook().page(p1).unwrap().layers.images[0].id;
+        let page4 = vm.notebook().page(p4).unwrap();
+        assert_eq!(page4.layers.tables.len(), 1);
+        assert_eq!(page4.layers.images.len(), 1);
+        assert_ne!(page4.layers.tables[0].id, p4_orig_table);
+        assert_ne!(page4.layers.images[0].id, p4_orig_image);
+        assert_eq!(page4.layers.images[0].png_bytes, vec![1, 2, 3]);
+        assert_eq!(page4.layers.tables[0].row_heights.len(), 2);
+        assert_eq!(page4.layers.tables[0].col_widths.len(), 3);
+
+        // Colar novamente gera IDs distintos entre si.
+        vm.dispatch(NotebookCommand::PasteClipboard { page: p4 }).unwrap();
+        let page4 = vm.notebook().page(p4).unwrap();
+        assert_eq!(page4.layers.tables.len(), 2);
+        assert_ne!(page4.layers.tables[0].id, page4.layers.tables[1].id);
+        assert_ne!(page4.layers.images[0].id, page4.layers.images[1].id);
+
+        // Redo/Undo funcionam com AddMixed.
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        assert_eq!(vm.notebook().page(p4).unwrap().layers.tables.len(), 1);
+        vm.dispatch(NotebookCommand::Redo).unwrap();
+        assert_eq!(vm.notebook().page(p4).unwrap().layers.tables.len(), 2);
+    }
+
+    #[test]
+    fn copy_without_selection_and_paste_with_empty_clipboard_are_no_ops() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-clip-empty"),
+            "Clipboard Vazio",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+        vm.dispatch(NotebookCommand::CopySelection).unwrap();
+        assert!(!vm.has_clipboard_content());
+        vm.dispatch(NotebookCommand::PasteClipboard { page: p1 }).unwrap();
+        assert!(vm.notebook().page(p1).unwrap().layers.strokes.is_empty());
+    }
+
+    #[test]
+    fn transform_selection_of_table_scales_position_and_undoes() {
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![Notebook::new(
+            NotebookId::new("nb-transform-table"),
+            "Transformar Tabela",
+            CoverStyle::default(),
+        )]));
+        let mut vm = NotebookViewModel::open(store.load_all().unwrap().pop().unwrap(), store);
+        let p1 = PageNumber::new(1).unwrap();
+        vm.dispatch(NotebookCommand::AddTable {
+            page: p1,
+            x: 20.0,
+            y: 30.0,
+            width: 200.0,
+            height: 120.0,
+            rows: 2,
+            cols: 3,
+            color: ColorRgba::rgb(10, 20, 30),
+            stroke_width: 1.5,
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        assert_eq!(vm.selection().tables.len(), 1);
+
+        vm.dispatch(NotebookCommand::TransformSelection {
+            page: p1,
+            center_x: 120.0,
+            center_y: 90.0,
+            dx: 10.0,
+            dy: 20.0,
+            scale_x: 1.5,
+            scale_y: 2.0,
+            angle_rad: 0.0,
+        })
+        .unwrap();
+        let table = &vm.notebook().page(p1).unwrap().layers.tables[0];
+        assert!((table.x - (-20.0)).abs() < 0.01);
+        assert!((table.y - (-10.0)).abs() < 0.01);
+        assert!((table.total_width() - 300.0).abs() < 0.5);
+        assert!((table.total_height() - 240.0).abs() < 0.5);
+        assert!((table.col_widths[0] * 3.0 - 300.0).abs() < 0.5);
+        assert!((table.row_heights[0] * 2.0 - 240.0).abs() < 0.5);
+
+        vm.dispatch(NotebookCommand::Undo).unwrap();
+        let restored = &vm.notebook().page(p1).unwrap().layers.tables[0];
+        assert!((restored.x - 20.0).abs() < 0.01);
+        assert!((restored.y - 30.0).abs() < 0.01);
+        assert!((restored.total_width() - 200.0).abs() < 0.5);
+        assert!((restored.total_height() - 120.0).abs() < 0.5);
+
+        vm.dispatch(NotebookCommand::Redo).unwrap();
+        let redone = &vm.notebook().page(p1).unwrap().layers.tables[0];
+        assert!((redone.total_width() - 300.0).abs() < 0.5);
     }
 }

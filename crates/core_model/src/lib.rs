@@ -8,8 +8,8 @@ pub use codec::{
     write_notebook_file,
 };
 pub use notebook::{
-    CoverStyle, GhostingConfig, MAX_NOTEBOOK_TITLE_LEN, Notebook, NotebookId, PaperPattern,
-    PaperStyle, clamp_notebook_title, normalize_tags,
+    CoverStyle, GhostingConfig, MAX_NOTEBOOK_TITLE_LEN, Notebook, NotebookId, PAGE_LOGICAL_HEIGHT,
+    PAGE_LOGICAL_WIDTH, PaperPattern, PaperStyle, clamp_notebook_title, normalize_tags,
 };
 pub use page::{
     ColorRgba, ImageId, Page, PageImage, PageLayers, PageNumber, Stroke, StrokeId, StrokePoint,

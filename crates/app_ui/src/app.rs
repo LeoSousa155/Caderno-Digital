@@ -25,7 +25,7 @@ use crate::cover_editor::{
 };
 use crate::fonts::register_system_fonts;
 use crate::i18n::Strings;
-use crate::notebook_view::{NotebookViewContext, draw_notebook_view};
+use crate::notebook_view::{NotebookViewContext, adjacent_page, draw_notebook_view};
 use crate::pdf_export::{PdfExportModal, draw_pdf_export_modal};
 use crate::ribbon_ui::{PageViewPreference, RibbonState, RibbonTab, build_text_tool};
 use crate::textures::generate_paper_texture_image;
@@ -48,6 +48,10 @@ pub struct CadernoApp {
     inline_edit: Option<InlineTextEdit>,
     last_focused_page: Option<PageNumber>,
     single_page_cursor: PageNumber,
+    last_single_page: bool,
+    /// Evita colar duas vezes quando `Ctrl+V` gera `Event::Paste` na pressão e
+    /// um evento de libertação da tecla `V` no frame seguinte.
+    paste_shortcut_press_seen: bool,
     page_jump_input: String,
     system_fonts: Vec<String>,
     selected_font: String,
@@ -157,6 +161,8 @@ impl CadernoApp {
             inline_edit: None,
             last_focused_page: None,
             single_page_cursor: PageNumber::new(1).expect("1 is non-zero"),
+            last_single_page: false,
+            paste_shortcut_press_seen: false,
             page_jump_input: "1".to_string(),
             system_fonts,
             selected_font,
@@ -303,6 +309,24 @@ impl CadernoApp {
         }
     }
 
+    /// Cola a seleção copiada na página indicada e entra imediatamente em modo
+    /// de transformação para a poder posicionar, escalar ou rodar.
+    /// Devolve `false` se não houver conteúdo copiado.
+    fn paste_selection_in_transform(&mut self, page: PageNumber) -> bool {
+        let has_content = self
+            .active_notebook
+            .as_ref()
+            .is_some_and(|vm| vm.has_clipboard_content());
+        if !has_content {
+            return false;
+        }
+        if let Some(vm) = self.active_notebook.as_mut() {
+            let _ = vm.dispatch(NotebookCommand::PasteClipboard { page });
+        }
+        self.start_transform_on_page(page);
+        true
+    }
+
     fn open_pdf_export_modal(&mut self) {
         if let Some(vm) = self.active_notebook.as_ref() {
             let current_spread = vm.active_spread();
@@ -390,17 +414,25 @@ impl CadernoApp {
         let Some(vm) = self.active_notebook.as_ref() else {
             return;
         };
-        let target_page = self
-            .last_focused_page
-            .unwrap_or_else(|| vm.active_spread().0);
+        let target_page = if self.last_single_page {
+            self.single_page_cursor
+        } else {
+            self.last_focused_page
+                .unwrap_or_else(|| vm.active_spread().0)
+        };
 
         let (
             ctrl_s,
             ctrl_z,
             ctrl_shift_z,
+            ctrl_c,
+            copy_event,
+            paste_event,
+            ctrl_v_key,
+            v_released,
+            v_release_with_ctrl,
             ctrl_a,
             ctrl_t,
-            ctrl_v,
             del,
             left,
             right,
@@ -415,13 +447,43 @@ impl CadernoApp {
         ) = ctx.input(|i| {
             let ctrl = i.modifiers.command || i.modifiers.ctrl;
             let no_mod = !ctrl && !i.modifiers.alt;
+            // O backend egui-winit converte Ctrl+C/Ctrl+V em Event::Copy/Event::Paste
+            // e não emite Event::Key na pressão; quando o clipboard do sistema não tem
+            // texto (ex.: apenas imagem ou vazio), só chega o evento de libertação da tecla.
+            let mut copy_event = false;
+            let mut paste_event = false;
+            let mut v_released = false;
+            let mut v_release_with_ctrl = false;
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Copy => copy_event = true,
+                    egui::Event::Paste(_) => paste_event = true,
+                    egui::Event::Key {
+                        key: egui::Key::V,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => {
+                        v_released = true;
+                        if modifiers.command || modifiers.ctrl {
+                            v_release_with_ctrl = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             (
                 ctrl && i.key_pressed(egui::Key::S),
                 ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::C),
+                copy_event,
+                paste_event,
+                ctrl && i.key_pressed(egui::Key::V),
+                v_released,
+                v_release_with_ctrl,
                 ctrl && i.key_pressed(egui::Key::A),
                 ctrl && i.key_pressed(egui::Key::T),
-                ctrl && i.key_pressed(egui::Key::V),
                 i.key_pressed(egui::Key::Delete),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
@@ -436,8 +498,27 @@ impl CadernoApp {
             )
         });
 
-        if ctrl_v {
-            self.insert_image_from_clipboard(target_page);
+        let copy_shortcut = copy_event || ctrl_c;
+        let paste_shortcut = paste_event || ctrl_v_key;
+        let mut trigger_paste = false;
+        if v_released {
+            if self.paste_shortcut_press_seen {
+                // A pressão já foi tratada (Event::Paste); consome o evento de libertação.
+                self.paste_shortcut_press_seen = false;
+            } else if v_release_with_ctrl {
+                // Pressão engolida pelo egui-winit sem Event::Paste (clipboard sem texto).
+                trigger_paste = true;
+            }
+        }
+        if paste_shortcut && !self.paste_shortcut_press_seen && !v_released {
+            self.paste_shortcut_press_seen = true;
+            trigger_paste = true;
+        }
+        if trigger_paste {
+            let pasted_selection = self.paste_selection_in_transform(target_page);
+            if !pasted_selection {
+                self.insert_image_from_clipboard(target_page);
+            }
             return;
         }
         if ctrl_t {
@@ -445,6 +526,8 @@ impl CadernoApp {
             return;
         }
 
+        let single_page = self.last_single_page;
+        let cursor_page = self.single_page_cursor;
         let Some(vm) = self.active_notebook.as_mut() else {
             return;
         };
@@ -455,14 +538,32 @@ impl CadernoApp {
             let _ = vm.dispatch(NotebookCommand::Redo);
         } else if ctrl_z {
             let _ = vm.dispatch(NotebookCommand::Undo);
+        } else if copy_shortcut {
+            let _ = vm.dispatch(NotebookCommand::CopySelection);
         } else if ctrl_a {
             let _ = vm.dispatch(NotebookCommand::SelectAllOnPage(target_page));
         } else if del {
             let _ = vm.dispatch(NotebookCommand::DeleteSelection);
         } else if left {
-            let _ = vm.dispatch(NotebookCommand::PreviousSpread);
+            if single_page {
+                if let Some(prev) = adjacent_page(cursor_page, false) {
+                    let _ = vm.dispatch(NotebookCommand::JumpToPage(prev));
+                    self.single_page_cursor = prev;
+                    self.last_focused_page = Some(prev);
+                }
+            } else {
+                let _ = vm.dispatch(NotebookCommand::PreviousSpread);
+            }
         } else if right {
-            let _ = vm.dispatch(NotebookCommand::NextSpread);
+            if single_page {
+                if let Some(next) = adjacent_page(cursor_page, true) {
+                    let _ = vm.dispatch(NotebookCommand::JumpToPage(next));
+                    self.single_page_cursor = next;
+                    self.last_focused_page = Some(next);
+                }
+            } else {
+                let _ = vm.dispatch(NotebookCommand::NextSpread);
+            }
         } else if key_c {
             self.active_tab = RibbonTab::Write;
             let _ = vm.dispatch(NotebookCommand::SelectTool(ToolKind::Pen {
@@ -596,6 +697,49 @@ impl CadernoApp {
                         ui.close_menu();
                     }
                     ui.separator();
+                    let can_copy = self
+                        .active_notebook
+                        .as_ref()
+                        .is_some_and(|v| !v.selection().is_empty());
+                    let can_paste = self
+                        .active_notebook
+                        .as_ref()
+                        .is_some_and(|v| v.has_clipboard_content());
+                    if ui
+                        .add_enabled(
+                            can_copy,
+                            egui::Button::new(format!("📄 {}", strings.copy_selection())),
+                        )
+                        .clicked()
+                    {
+                        if let Some(vm) = self.active_notebook.as_mut() {
+                            let _ = vm.dispatch(NotebookCommand::CopySelection);
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(
+                            can_paste,
+                            egui::Button::new(format!("📋 {}", strings.paste_selection())),
+                        )
+                        .clicked()
+                    {
+                        let page = if self.last_single_page {
+                            self.single_page_cursor
+                        } else {
+                            self.last_focused_page
+                                .or_else(|| {
+                                    self.active_notebook
+                                        .as_ref()
+                                        .map(|v| v.active_spread().0)
+                                })
+                                .unwrap_or_else(|| {
+                                    PageNumber::new(1).expect("1 is non-zero")
+                                })
+                        };
+                        self.paste_selection_in_transform(page);
+                        ui.close_menu();
+                    }
                     if ui
                         .add_enabled(
                             can_transform,
@@ -868,8 +1012,9 @@ impl CadernoApp {
                 ui.label("• T — Texto   |  F — Formas    |  S / L / M — Seleção / Laço / Mover");
                 ui.label("• Ctrl+S — Guardar  |  Ctrl+Z / Ctrl+Shift+Z — Desfazer / Refazer");
                 ui.label("• Ctrl+A — Selecionar tudo  |  Ctrl+T — Transformar (mover, escalar, rodar)");
-                ui.label("• Ctrl+V — Colar imagem do clipboard  |  Del — Apagar seleção");
-                ui.label("• ← / → — Mudar de páginas  |  Esc — Fechar caixa de texto / cancelar");
+                ui.label("• Ctrl+C / Ctrl+V — Copiar / Colar seleção (em transformação)  |  Del — Apagar seleção");
+                ui.label("• Ctrl+V (sem seleção copiada) — Colar imagem  |  Esc — Fechar caixa de texto / cancelar");
+                ui.label("• ← / → — Mudar de página (1 página de cada vez em modo único)");
                 ui.label("• F11 — Alternar ecrã inteiro");
                 ui.separator();
                 ui.strong("Dicas úteis:");
@@ -947,9 +1092,12 @@ impl eframe::App for CadernoApp {
         if self.start_transform_requested {
             self.start_transform_requested = false;
             if let Some(vm) = self.active_notebook.as_ref() {
-                let page = self
-                    .last_focused_page
-                    .unwrap_or_else(|| vm.active_spread().0);
+                let page = if self.last_single_page {
+                    self.single_page_cursor
+                } else {
+                    self.last_focused_page
+                        .unwrap_or_else(|| vm.active_spread().0)
+                };
                 self.start_transform_on_page(page);
             }
         }
@@ -979,8 +1127,13 @@ impl eframe::App for CadernoApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.active_notebook.is_some() {
-                let last_focused = self.last_focused_page;
+                let last_focused = if self.last_single_page {
+                    Some(self.single_page_cursor)
+                } else {
+                    self.last_focused_page
+                };
                 let active_inline = self.inline_edit.as_ref().map(|e| (e.page, e.id));
+                let mut jump_target: Option<PageNumber> = None;
                 let mut view = NotebookViewContext {
                     active_notebook: &mut self.active_notebook,
                     active_stroke: &mut self.active_stroke,
@@ -1018,6 +1171,7 @@ impl eframe::App for CadernoApp {
                         text_strikethrough: &mut self.text_strikethrough,
                         page_jump_input: &mut self.page_jump_input,
                         last_focused_page: last_focused,
+                        jump_target: &mut jump_target,
                         active_inline_edit: active_inline,
                         open_pdf_export: &mut self.pdf_export_requested,
                         insert_image_requested: &mut self.insert_image_requested,
@@ -1056,6 +1210,11 @@ impl eframe::App for CadernoApp {
                         tex
                     };
                 let res = draw_notebook_view(ctx, ui, &mut view, &mut get_tex);
+                self.last_single_page = res.is_single_page;
+                if let Some(target) = jump_target {
+                    self.single_page_cursor = target;
+                    self.last_focused_page = Some(target);
+                }
                 if let Some(closed) = res.closed_notebook {
                     self.library.sync_notebook(closed);
                 }
@@ -1064,6 +1223,9 @@ impl eframe::App for CadernoApp {
                     PageContextAction::InsertImageFile(p) => self.insert_image_from_file(p),
                     PageContextAction::PasteImageClipboard(p) => {
                         self.insert_image_from_clipboard(p)
+                    }
+                    PageContextAction::PasteSelection(p) => {
+                        self.paste_selection_in_transform(p);
                     }
                     PageContextAction::StartTransform(p) => self.start_transform_on_page(p),
                 }
@@ -1170,6 +1332,177 @@ mod tests {
             draft.build_cover_style(),
             CoverStyle::Image { .. }
         ));
+    }
+
+    #[test]
+    fn paste_selection_in_transform_enters_transform_mode_on_target_page() {
+        use core_model::{CoverStyle, Notebook, NotebookId};
+
+        let ctx = egui::Context::default();
+        let notebook = Notebook::new(
+            NotebookId::new("nb-paste-transform"),
+            "Colar Transformar",
+            CoverStyle::default(),
+        );
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![notebook]));
+        let mut app = CadernoApp::with_store(&ctx, store);
+        let id = app.library.summaries()[0].id.clone();
+        let vm = app.library.open_notebook(&id).unwrap();
+        app.active_notebook = Some(vm);
+
+        let p1 = PageNumber::new(1).unwrap();
+        let p3 = PageNumber::new(3).unwrap();
+        let vm = app.active_notebook.as_mut().unwrap();
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: vec![
+                StrokePoint { x: 20.0, y: 30.0, pressure: 1.0 },
+                StrokePoint { x: 80.0, y: 60.0, pressure: 1.0 },
+            ],
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        vm.dispatch(NotebookCommand::CopySelection).unwrap();
+
+        // Sem conteúdo copiado não entra em transformação.
+        let mut empty_app = test_app(&ctx);
+        let empty_id = empty_app.library.summaries()[0].id.clone();
+        let empty_vm = empty_app.library.open_notebook(&empty_id).unwrap();
+        empty_app.active_notebook = Some(empty_vm);
+        assert!(!empty_app.paste_selection_in_transform(p1));
+        assert!(empty_app.active_transform.is_none());
+
+        // Com seleção copiada, cola na página alvo e ativa a transformação.
+        assert!(app.paste_selection_in_transform(p3));
+        let transform = app.active_transform.as_ref().unwrap();
+        assert_eq!(transform.page, p3);
+        assert!(transform.half_size.0 > 0.0 && transform.half_size.1 > 0.0);
+        let active = app.active_notebook.as_ref().unwrap();
+        assert_eq!(active.notebook().page(p3).unwrap().layers.strokes.len(), 1);
+        assert_eq!(active.selection().page, Some(p3));
+        assert_eq!(active.selection().strokes.len(), 1);
+        assert_eq!(
+            active.notebook().page(p1).unwrap().layers.strokes.len(),
+            1
+        );
+    }
+
+    fn app_with_selected_stroke_on_page_1(ctx: &egui::Context) -> CadernoApp {
+        use core_model::{CoverStyle, Notebook, NotebookId};
+
+        let notebook = Notebook::new(
+            NotebookId::new("nb-keyboard-clip"),
+            "Atalhos Clipboard",
+            CoverStyle::default(),
+        );
+        let store = Arc::new(InMemoryNotebookStore::with_notebooks(vec![notebook]));
+        let mut app = CadernoApp::with_store(ctx, store);
+        let id = app.library.summaries()[0].id.clone();
+        let vm = app.library.open_notebook(&id).unwrap();
+        app.active_notebook = Some(vm);
+        let p1 = PageNumber::new(1).unwrap();
+        let vm = app.active_notebook.as_mut().unwrap();
+        vm.dispatch(NotebookCommand::CommitStroke {
+            page: p1,
+            points: vec![
+                StrokePoint { x: 20.0, y: 30.0, pressure: 1.0 },
+                StrokePoint { x: 80.0, y: 60.0, pressure: 1.0 },
+            ],
+        })
+        .unwrap();
+        vm.dispatch(NotebookCommand::SelectAllOnPage(p1)).unwrap();
+        app
+    }
+
+    fn run_shortcut_frame(
+        ctx: &egui::Context,
+        app: &mut CadernoApp,
+        events: Vec<egui::Event>,
+    ) {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_keyboard_shortcuts(ctx);
+        });
+    }
+
+    fn key_v_released(ctrl: bool) -> egui::Event {
+        let modifiers = egui::Modifiers {
+            ctrl,
+            command: ctrl,
+            ..Default::default()
+        };
+        egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn keyboard_shortcut_events_copy_and_paste_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_selected_stroke_on_page_1(&ctx);
+
+        // O backend converte Ctrl+C em Event::Copy (sem Event::Key).
+        run_shortcut_frame(&ctx, &mut app, vec![egui::Event::Copy]);
+        assert!(
+            app.active_notebook
+                .as_ref()
+                .unwrap()
+                .has_clipboard_content()
+        );
+
+        // Ctrl+V com texto no clipboard do sistema chega como Event::Paste.
+        run_shortcut_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Paste("texto".to_string())],
+        );
+        assert!(app.active_transform.is_some());
+        let active = app.active_notebook.as_ref().unwrap();
+        assert_eq!(
+            active.notebook().page(PageNumber::new(1).unwrap()).unwrap().layers.strokes.len(),
+            2
+        );
+
+        // A libertação da tecla V não deve colar uma segunda vez.
+        run_shortcut_frame(&ctx, &mut app, vec![key_v_released(false)]);
+        let active = app.active_notebook.as_ref().unwrap();
+        assert_eq!(
+            active.notebook().page(PageNumber::new(1).unwrap()).unwrap().layers.strokes.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn keyboard_shortcut_ctrl_v_without_text_clipboard_pastes_on_key_release() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_selected_stroke_on_page_1(&ctx);
+        run_shortcut_frame(&ctx, &mut app, vec![egui::Event::Copy]);
+
+        // Sem texto/imagem no clipboard do sistema, o egui-winit não emite Event::Paste
+        // na pressão; apenas o evento de libertação da tecla V chega à aplicação.
+        run_shortcut_frame(&ctx, &mut app, vec![key_v_released(true)]);
+        assert!(app.active_transform.is_some());
+        let active = app.active_notebook.as_ref().unwrap();
+        assert_eq!(
+            active.notebook().page(PageNumber::new(1).unwrap()).unwrap().layers.strokes.len(),
+            2
+        );
+
+        // Uma libertação sem Ctrl não dispara colagem.
+        app.active_transform = None;
+        run_shortcut_frame(&ctx, &mut app, vec![key_v_released(false)]);
+        let active = app.active_notebook.as_ref().unwrap();
+        assert_eq!(
+            active.notebook().page(PageNumber::new(1).unwrap()).unwrap().layers.strokes.len(),
+            2
+        );
     }
 
     #[test]

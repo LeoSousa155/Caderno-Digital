@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use core_model::{ColorRgba, ImageId, PageNumber, PaperStyle, StrokePoint};
+use core_model::{
+    ColorRgba, ImageId, PageNumber, PaperStyle, StrokePoint, PAGE_LOGICAL_HEIGHT,
+    PAGE_LOGICAL_WIDTH,
+};
 use core_vm::{BookAnimationState, NotebookCommand, NotebookViewModel};
 use eframe::egui;
 
@@ -39,15 +42,63 @@ pub struct NotebookViewResult {
     pub trigger_close: bool,
     pub closed_notebook: Option<core_model::Notebook>,
     pub context_action: PageContextAction,
+    pub is_single_page: bool,
 }
 
-fn should_use_single_page(pref: PageViewPreference, avail: egui::Vec2) -> bool {
+/// Resultado puro do cálculo de layout da área de leitura.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageLayoutMetrics {
+    pub single_page: bool,
+    /// Largura total do espaço ocupado (página única ou par de páginas).
+    pub target_w: f32,
+    /// Altura da página, mantendo sempre a proporção lógica fixa.
+    pub target_h: f32,
+}
+
+/// Devolve a página imediatamente anterior/seguinte (1 página de cada vez).
+pub(crate) fn adjacent_page(current: PageNumber, forward: bool) -> Option<PageNumber> {
+    let value = if forward {
+        current.get().checked_add(1)?
+    } else {
+        current.get().checked_sub(1)?
+    };
+    PageNumber::new(value)
+}
+
+pub(crate) fn should_use_single_page(pref: PageViewPreference, avail: egui::Vec2) -> bool {
     match pref {
         PageViewPreference::Single => true,
         PageViewPreference::Double => false,
         PageViewPreference::Auto => {
             avail.x < 980.0 || (avail.y > 1.0 && avail.x / avail.y < 1.25)
         }
+    }
+}
+
+/// Calcula as dimensões no ecrã da página (ou par) preservando a proporção
+/// lógica fixa `PAGE_LOGICAL_WIDTH / PAGE_LOGICAL_HEIGHT`. O conteúdo é
+/// desenhado por escala uniforme, pelo que redimensionar a janela nunca
+/// altera o layout relativo dos apontamentos.
+pub(crate) fn compute_page_layout(
+    pref: PageViewPreference,
+    avail: egui::Vec2,
+) -> PageLayoutMetrics {
+    let single_page = should_use_single_page(pref, avail);
+    let ratio = PAGE_LOGICAL_WIDTH / PAGE_LOGICAL_HEIGHT;
+    let usable_w = (avail.x - 110.0).max(avail.x * 0.85).max(1.0);
+    let usable_h = (avail.y - 30.0).max(avail.y * 0.85).max(1.0);
+    let max_page_w = if single_page {
+        usable_w
+    } else {
+        usable_w * 0.5
+    };
+    let page_w = (usable_h * ratio).min(max_page_w).max(1.0);
+    let page_h = page_w / ratio;
+    let target_w = if single_page { page_w } else { page_w * 2.0 };
+    PageLayoutMetrics {
+        single_page,
+        target_w,
+        target_h: page_h,
     }
 }
 
@@ -77,6 +128,7 @@ pub fn draw_notebook_view(
                     trigger_close: false,
                     closed_notebook: closed,
                     context_action,
+                    is_single_page: false,
                 };
             }
             BookAnimationState::Open => {}
@@ -103,10 +155,15 @@ pub fn draw_notebook_view(
                 trigger_close: false,
                 closed_notebook: None,
                 context_action,
+                is_single_page: false,
             };
         };
         draw_tabbed_ribbon(ui, vm, &mut view.ribbon)
     };
+    if let Some(target) = *view.ribbon.jump_target {
+        *view.single_page_cursor = target;
+        *view.last_focused_page = Some(target);
+    }
     ui.add_space(10.0);
 
     // Se o utilizador mudou de ferramenta, fecha e limpa qualquer caixa de texto em edição.
@@ -129,7 +186,8 @@ pub fn draw_notebook_view(
     }
 
     let avail = ui.available_size();
-    let single_page = should_use_single_page(*view.ribbon.view_pref, avail);
+    let layout = compute_page_layout(*view.ribbon.view_pref, avail);
+    let single_page = layout.single_page;
 
     let (left_num, right_num, anim_state, left_page, right_page, paper, cover_col): (
         PageNumber,
@@ -145,6 +203,7 @@ pub fn draw_notebook_view(
                 trigger_close,
                 closed_notebook: None,
                 context_action,
+                is_single_page: false,
             };
         };
         let (l, r) = vm.active_spread();
@@ -168,8 +227,8 @@ pub fn draw_notebook_view(
     }
 
     let paper_tex = get_paper_texture(ctx, &paper, view.dark_mode);
-    let target_w = (avail.x - 110.0).max(if single_page { 320.0 } else { 460.0 });
-    let target_h = (avail.y - 30.0).max(340.0);
+    let target_w = layout.target_w;
+    let target_h = layout.target_h;
 
     let raw_open = match anim_state {
         BookAnimationState::Opening { progress } => progress.clamp(0.0, 1.0),
@@ -244,8 +303,9 @@ pub fn draw_notebook_view(
         .clicked()
             && can_prev
         {
-            if let Some(prev) = PageNumber::new(active_p_num.get() - 1) {
+            if let Some(prev) = adjacent_page(active_p_num, false) {
                 *view.single_page_cursor = prev;
+                *view.last_focused_page = Some(prev);
                 nav_cmd = Some(NotebookCommand::JumpToPage(prev));
             }
         }
@@ -292,8 +352,9 @@ pub fn draw_notebook_view(
         )
         .clicked()
         {
-            if let Some(next) = PageNumber::new(active_p_num.get() + 1) {
+            if let Some(next) = adjacent_page(active_p_num, true) {
                 *view.single_page_cursor = next;
+                *view.last_focused_page = Some(next);
                 nav_cmd = Some(NotebookCommand::JumpToPage(next));
             }
         }
@@ -454,5 +515,70 @@ pub fn draw_notebook_view(
         trigger_close,
         closed_notebook: None,
         context_action,
+        is_single_page: single_page,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_page_navigation_steps_one_page_at_a_time() {
+        let p1 = PageNumber::new(1).unwrap();
+        let p2 = PageNumber::new(2).unwrap();
+        let p3 = PageNumber::new(3).unwrap();
+        assert_eq!(adjacent_page(p1, false), None);
+        assert_eq!(adjacent_page(p1, true), Some(p2));
+        assert_eq!(adjacent_page(p2, true), Some(p3));
+        assert_eq!(adjacent_page(p2, false), Some(p1));
+        assert_eq!(adjacent_page(p3, false), Some(p2));
+    }
+
+    #[test]
+    fn layout_preserves_logical_page_aspect_ratio_and_fits_viewport() {
+        let ratio = PAGE_LOGICAL_WIDTH / PAGE_LOGICAL_HEIGHT;
+        for avail in [
+            egui::vec2(800.0, 1000.0),
+            egui::vec2(1400.0, 800.0),
+            egui::vec2(1920.0, 1080.0),
+        ] {
+            let single = compute_page_layout(PageViewPreference::Single, avail);
+            assert!(single.single_page);
+            assert!((single.target_w / single.target_h - ratio).abs() < 0.001);
+            assert!(single.target_w <= avail.x);
+            assert!(single.target_h <= avail.y);
+
+            let double = compute_page_layout(PageViewPreference::Double, avail);
+            assert!(!double.single_page);
+            let page_w = double.target_w * 0.5;
+            assert!((page_w / double.target_h - ratio).abs() < 0.001);
+            assert!(double.target_w <= avail.x);
+            assert!(double.target_h <= avail.y);
+        }
+    }
+
+    #[test]
+    fn auto_view_switches_between_single_and_double_by_available_space() {
+        assert!(compute_page_layout(
+            PageViewPreference::Auto,
+            egui::vec2(800.0, 900.0)
+        )
+        .single_page);
+        assert!(!compute_page_layout(
+            PageViewPreference::Auto,
+            egui::vec2(1600.0, 900.0)
+        )
+        .single_page);
+    }
+
+    #[test]
+    fn layout_scale_changes_with_window_but_ratio_stays_constant() {
+        let small = compute_page_layout(PageViewPreference::Single, egui::vec2(600.0, 500.0));
+        let large = compute_page_layout(PageViewPreference::Single, egui::vec2(1600.0, 1400.0));
+        assert!(large.target_h > small.target_h);
+        let small_ratio = small.target_w / small.target_h;
+        let large_ratio = large.target_w / large.target_h;
+        assert!((small_ratio - large_ratio).abs() < 0.001);
     }
 }

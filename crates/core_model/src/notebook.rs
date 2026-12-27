@@ -5,6 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::page::{ColorRgba, Page, PageNumber, Stroke};
 
+/// Dimensões lógicas fixas de uma página.
+///
+/// O valor baseia-se na maior extensão de conteúdo encontrada nos cadernos
+/// existentes (aproximadamente 876 × 907 nas coordenadas lógicas antigas),
+/// acrescida de uma pequena margem de segurança para traços e texto junto às
+/// bordas. O conteúdo é sempre guardado nestas coordenadas, independentemente
+/// do tamanho da janela ou do ecrã; a interface aplica apenas uma escala
+/// uniforme para o ajustar visualmente à área disponível.
+pub const PAGE_LOGICAL_WIDTH: f32 = 900.0;
+pub const PAGE_LOGICAL_HEIGHT: f32 = 930.0;
+
 /// Comprimento máximo (em caracteres) permitido para o nome de um caderno.
 pub const MAX_NOTEBOOK_TITLE_LEN: usize = 48;
 
@@ -308,6 +319,18 @@ mod tests {
 
         let dark = aged.effective_base_color_for_theme(true);
         assert!(dark.r < 80 && dark.g < 80 && dark.b < 80);
+    }
+
+    #[test]
+    fn page_logical_size_is_fixed_and_covers_existing_content() {
+        // Máxima extensão medida no caderno de matemática existente (x=876.3, y=906.8).
+        let measured_max_x = 876.3;
+        let measured_max_y = 906.8;
+        assert!(PAGE_LOGICAL_WIDTH > measured_max_x);
+        assert!(PAGE_LOGICAL_HEIGHT > measured_max_y);
+        // A página continua fixa e independente do ecrã; o rácio é próximo do conteúdo real.
+        let ratio = PAGE_LOGICAL_WIDTH / PAGE_LOGICAL_HEIGHT;
+        assert!(ratio > 0.9 && ratio < 1.1);
     }
 
     #[test]

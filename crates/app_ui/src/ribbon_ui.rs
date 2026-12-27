@@ -42,6 +42,7 @@ pub struct RibbonState<'a> {
     pub text_strikethrough: &'a mut bool,
     pub page_jump_input: &'a mut String,
     pub last_focused_page: Option<PageNumber>,
+    pub jump_target: &'a mut Option<PageNumber>,
     pub active_inline_edit: Option<(PageNumber, TextBlockId)>,
     pub open_pdf_export: &'a mut bool,
     pub insert_image_requested: &'a mut bool,
@@ -572,6 +573,28 @@ fn draw_selection_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mut
         if ui
             .add_enabled(
                 !vm.selection().is_empty(),
+                egui::Button::new(format!("📄 {}", state.strings.copy_selection())),
+            )
+            .clicked()
+        {
+            let _ = vm.dispatch(NotebookCommand::CopySelection);
+        }
+        if ui
+            .add_enabled(
+                vm.has_clipboard_content(),
+                egui::Button::new(format!("📋 {}", state.strings.paste_selection())),
+            )
+            .clicked()
+        {
+            let target = state
+                .last_focused_page
+                .unwrap_or_else(|| vm.active_spread().0);
+            let _ = vm.dispatch(NotebookCommand::PasteClipboard { page: target });
+            *state.start_transform_requested = true;
+        }
+        if ui
+            .add_enabled(
+                !vm.selection().is_empty(),
                 egui::Button::new(format!("⟲ {}", state.strings.transform())),
             )
             .clicked()
@@ -683,6 +706,7 @@ fn draw_navigation_tab(ui: &mut egui::Ui, vm: &mut NotebookViewModel, state: &mu
             if let Ok(n) = state.page_jump_input.trim().parse::<usize>() {
                 if let Some(p) = PageNumber::new(n) {
                     let _ = vm.dispatch(NotebookCommand::JumpToPage(p));
+                    *state.jump_target = Some(p);
                 }
             }
         }

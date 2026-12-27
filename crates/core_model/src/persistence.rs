@@ -101,10 +101,10 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_file_path();
-        if let Ok(data) = fs::read_to_string(path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&data) {
-                return cfg;
-            }
+        if let Ok(data) = fs::read_to_string(path)
+            && let Ok(cfg) = serde_json::from_str::<Self>(&data)
+        {
+            return cfg;
         }
         Self::default()
     }
@@ -324,17 +324,17 @@ impl NotebookStore for JsonFileNotebookStore {
             }
         }
 
-        if let Ok(order_data) = fs::read_to_string(self.order_path()) {
-            if let Ok(order_ids) = serde_json::from_str::<Vec<NotebookId>>(&order_data) {
-                let mut ordered = Vec::with_capacity(loaded.len());
-                for id in order_ids {
-                    if let Some(pos) = loaded.iter().position(|n| n.id == id) {
-                        ordered.push(loaded.remove(pos));
-                    }
+        if let Ok(order_data) = fs::read_to_string(self.order_path())
+            && let Ok(order_ids) = serde_json::from_str::<Vec<NotebookId>>(&order_data)
+        {
+            let mut ordered = Vec::with_capacity(loaded.len());
+            for id in order_ids {
+                if let Some(pos) = loaded.iter().position(|n| n.id == id) {
+                    ordered.push(loaded.remove(pos));
                 }
-                ordered.append(&mut loaded);
-                return Ok(ordered);
             }
+            ordered.append(&mut loaded);
+            return Ok(ordered);
         }
 
         loaded.sort_by(|a, b| a.id.0.cmp(&b.id.0));

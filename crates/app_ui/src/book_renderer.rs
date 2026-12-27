@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use core_model::{
     ColorRgba, ImageId, Page, PageNumber, PaperPattern, PaperStyle, Stroke, StrokePoint, TableId,
-    TextBlock, TextBlockId,
+    TextBlock, TextBlockId, PAGE_LOGICAL_HEIGHT, PAGE_LOGICAL_WIDTH,
 };
 use core_vm::{
     BookAnimationState, EraserMode, GhostingResolver, NotebookCommand, NotebookViewModel,
@@ -108,7 +108,10 @@ impl ActiveTransformState {
     pub fn from_selection(vm: &NotebookViewModel, page: PageNumber) -> Option<Self> {
         let sel = vm.selection();
         if sel.page != Some(page)
-            || (sel.strokes.is_empty() && sel.texts.is_empty() && sel.images.is_empty())
+            || (sel.strokes.is_empty()
+                && sel.texts.is_empty()
+                && sel.tables.is_empty()
+                && sel.images.is_empty())
         {
             return None;
         }
@@ -135,6 +138,15 @@ impl ActiveTransformState {
                 min_y = min_y.min(t.y);
                 max_x = max_x.max(t.x + t.width);
                 max_y = max_y.max(t.y + t.height.unwrap_or(t.font_size * 1.6));
+                found = true;
+            }
+        }
+        for tbl in &p.layers.tables {
+            if sel.tables.contains(&tbl.id) {
+                min_x = min_x.min(tbl.x);
+                min_y = min_y.min(tbl.y);
+                max_x = max_x.max(tbl.x + tbl.total_width());
+                max_y = max_y.max(tbl.y + tbl.total_height());
                 found = true;
             }
         }
@@ -180,6 +192,7 @@ pub enum PageContextAction {
     None,
     InsertImageFile(PageNumber),
     PasteImageClipboard(PageNumber),
+    PasteSelection(PageNumber),
     StartTransform(PageNumber),
 }
 
@@ -316,10 +329,13 @@ fn measure_text_block_rect(
     painter: &egui::Painter,
     block: &TextBlock,
     page_origin: egui::Pos2,
+    sx: f32,
+    sy: f32,
+    scale: f32,
 ) -> egui::Rect {
-    let font_id = font_id_for(block.font_family.as_deref(), block.font_size);
+    let font_id = font_id_for(block.font_family.as_deref(), block.font_size * scale);
     let col = to_egui_color(block.color);
-    let wrap_w = block.width.max(80.0);
+    let wrap_w = block.width.max(80.0) * sx;
     let display = if block.content.is_empty() {
         " "
     } else {
@@ -334,14 +350,17 @@ fn measure_text_block_rect(
         block.strikethrough,
     );
     let galley = painter.layout_job(job);
-    let pos = egui::pos2(page_origin.x + block.x, page_origin.y + block.y);
+    let pos = egui::pos2(
+        page_origin.x + block.x * sx,
+        page_origin.y + block.y * sy,
+    );
     let size = egui::vec2(
-        galley.size().x.max(wrap_w.min(80.0)),
+        galley.size().x.max((80.0 * scale).min(wrap_w)),
         galley
             .size()
             .y
-            .max(block.height.unwrap_or(0.0))
-            .max(block.font_size * 1.4),
+            .max(block.height.unwrap_or(0.0) * sy)
+            .max(block.font_size * 1.4 * scale),
     );
     egui::Rect::from_min_size(pos, size)
 }
@@ -486,7 +505,13 @@ fn draw_paper_pattern(
     rect: egui::Rect,
     paper: &PaperStyle,
     dark_mode: bool,
+    sx: f32,
+    sy: f32,
 ) {
+    let s = ((sx + sy) * 0.5).max(0.001);
+    let map = |x: f32, y: f32| egui::pos2(rect.left() + x * sx, rect.top() + y * sy);
+    let w = PAGE_LOGICAL_WIDTH;
+    let h = PAGE_LOGICAL_HEIGHT;
     let line_col = to_egui_color(paper.effective_line_color_for_theme(dark_mode));
     let spacing = paper.line_spacing.max(12.0);
     let pad_x = 14.0;
@@ -494,48 +519,39 @@ fn draw_paper_pattern(
 
     match paper.pattern {
         PaperPattern::Ruled => {
-            let mut y = rect.top() + pad_top;
-            while y < rect.bottom() - 20.0 {
+            let mut y = pad_top;
+            while y < h - 20.0 {
                 painter.line_segment(
-                    [
-                        egui::pos2(rect.left() + pad_x, y),
-                        egui::pos2(rect.right() - pad_x, y),
-                    ],
-                    egui::Stroke::new(0.9, line_col),
+                    [map(pad_x, y), map(w - pad_x, y)],
+                    egui::Stroke::new(0.9 * s, line_col),
                 );
                 y += spacing;
             }
         }
         PaperPattern::Grid => {
-            let mut y = rect.top() + pad_top;
-            while y < rect.bottom() - 16.0 {
+            let mut y = pad_top;
+            while y < h - 16.0 {
                 painter.line_segment(
-                    [
-                        egui::pos2(rect.left() + pad_x, y),
-                        egui::pos2(rect.right() - pad_x, y),
-                    ],
-                    egui::Stroke::new(0.75, line_col),
+                    [map(pad_x, y), map(w - pad_x, y)],
+                    egui::Stroke::new(0.75 * s, line_col),
                 );
                 y += spacing;
             }
-            let mut x = rect.left() + pad_x;
-            while x < rect.right() - pad_x {
+            let mut x = pad_x;
+            while x < w - pad_x {
                 painter.line_segment(
-                    [
-                        egui::pos2(x, rect.top() + pad_top),
-                        egui::pos2(x, rect.bottom() - 18.0),
-                    ],
-                    egui::Stroke::new(0.75, line_col),
+                    [map(x, pad_top), map(x, h - 18.0)],
+                    egui::Stroke::new(0.75 * s, line_col),
                 );
                 x += spacing;
             }
         }
         PaperPattern::DotGrid => {
-            let mut y = rect.top() + pad_top;
-            while y < rect.bottom() - 18.0 {
-                let mut x = rect.left() + pad_x + 4.0;
-                while x < rect.right() - pad_x {
-                    painter.circle_filled(egui::pos2(x, y), 1.1, line_col);
+            let mut y = pad_top;
+            while y < h - 18.0 {
+                let mut x = pad_x + 4.0;
+                while x < w - pad_x {
+                    painter.circle_filled(map(x, y), (1.1 * s).max(0.4), line_col);
                     x += spacing;
                 }
                 y += spacing;
@@ -544,16 +560,13 @@ fn draw_paper_pattern(
         PaperPattern::MusicStaff => {
             let line_gap = (spacing * 0.28).clamp(5.0, 10.0);
             let staff_gap = (spacing * 1.45).max(26.0);
-            let mut y = rect.top() + pad_top + 6.0;
-            while y + line_gap * 4.0 < rect.bottom() - 24.0 {
+            let mut y = pad_top + 6.0;
+            while y + line_gap * 4.0 < h - 24.0 {
                 for i in 0..5 {
                     let ly = y + i as f32 * line_gap;
                     painter.line_segment(
-                        [
-                            egui::pos2(rect.left() + pad_x, ly),
-                            egui::pos2(rect.right() - pad_x, ly),
-                        ],
-                        egui::Stroke::new(0.85, line_col),
+                        [map(pad_x, ly), map(w - pad_x, ly)],
+                        egui::Stroke::new(0.85 * s, line_col),
                     );
                 }
                 y += line_gap * 4.0 + staff_gap;
@@ -563,73 +576,69 @@ fn draw_paper_pattern(
             let step = spacing.max(16.0);
             let dx = step * 0.8660254;
             let dy = step * 0.5;
-            let top = rect.top() + pad_top;
-            let bottom = rect.bottom() - 18.0;
-            let left = rect.left() + pad_x;
-            let right = rect.right() - pad_x;
+            let top = pad_top;
+            let bottom = h - 18.0;
+            let left = pad_x;
+            let right = w - pad_x;
 
             let mut x = left;
             while x <= right {
                 painter.line_segment(
-                    [egui::pos2(x, top), egui::pos2(x, bottom)],
-                    egui::Stroke::new(0.6, line_col),
+                    [map(x, top), map(x, bottom)],
+                    egui::Stroke::new(0.6 * s, line_col),
                 );
                 x += dx;
             }
 
-            let h = bottom - top;
+            let span_h = bottom - top;
             let slope = dy / dx;
             let mut y0 = top - (right - left) * slope;
             while y0 <= bottom + (right - left) * slope {
-                let p1 = egui::pos2(left, y0);
-                let p2 = egui::pos2(right, y0 + (right - left) * slope);
-                if p1.y.max(p2.y) >= top && p1.y.min(p2.y) <= bottom {
-                    painter.line_segment([p1, p2], egui::Stroke::new(0.55, line_col));
+                let p1 = map(left, y0);
+                let p2 = map(right, y0 + (right - left) * slope);
+                if p1.y.max(p2.y) >= rect.top() + top * sy
+                    && p1.y.min(p2.y) <= rect.top() + bottom * sy
+                {
+                    painter.line_segment([p1, p2], egui::Stroke::new(0.55 * s, line_col));
                 }
-                let q1 = egui::pos2(left, y0);
-                let q2 = egui::pos2(right, y0 - (right - left) * slope);
-                if q1.y.max(q2.y) >= top && q1.y.min(q2.y) <= bottom && h > 0.0 {
-                    painter.line_segment([q1, q2], egui::Stroke::new(0.55, line_col));
+                let q1 = map(left, y0);
+                let q2 = map(right, y0 - (right - left) * slope);
+                if q1.y.max(q2.y) >= rect.top() + top * sy
+                    && q1.y.min(q2.y) <= rect.top() + bottom * sy
+                    && span_h > 0.0
+                {
+                    painter.line_segment([q1, q2], egui::Stroke::new(0.55 * s, line_col));
                 }
                 y0 += step;
             }
         }
         PaperPattern::Cornell => {
-            let header_y = rect.top() + 52.0;
-            let summary_y = (rect.bottom() - 90.0).max(header_y + 60.0);
-            let cue_x = rect.left() + (rect.width() * 0.28).clamp(80.0, 150.0);
+            let header_y = 52.0;
+            let summary_y = (h - 90.0).max(header_y + 60.0);
+            let cue_x = (w * 0.28).clamp(80.0, 150.0);
             let accent = paper
                 .margin_color
                 .map(to_egui_color)
                 .unwrap_or(egui::Color32::from_rgba_unmultiplied(186, 92, 92, 165));
 
             painter.line_segment(
-                [
-                    egui::pos2(rect.left() + pad_x, header_y),
-                    egui::pos2(rect.right() - pad_x, header_y),
-                ],
-                egui::Stroke::new(1.2, accent),
+                [map(pad_x, header_y), map(w - pad_x, header_y)],
+                egui::Stroke::new(1.2 * s, accent),
             );
             painter.line_segment(
-                [
-                    egui::pos2(rect.left() + pad_x, summary_y),
-                    egui::pos2(rect.right() - pad_x, summary_y),
-                ],
-                egui::Stroke::new(1.2, accent),
+                [map(pad_x, summary_y), map(w - pad_x, summary_y)],
+                egui::Stroke::new(1.2 * s, accent),
             );
             painter.line_segment(
-                [egui::pos2(cue_x, header_y), egui::pos2(cue_x, summary_y)],
-                egui::Stroke::new(1.2, accent),
+                [map(cue_x, header_y), map(cue_x, summary_y)],
+                egui::Stroke::new(1.2 * s, accent),
             );
 
             let mut y = header_y + spacing;
             while y < summary_y - 6.0 {
                 painter.line_segment(
-                    [
-                        egui::pos2(cue_x + 8.0, y),
-                        egui::pos2(rect.right() - pad_x, y),
-                    ],
-                    egui::Stroke::new(0.8, line_col),
+                    [map(cue_x + 8.0, y), map(w - pad_x, y)],
+                    egui::Stroke::new(0.8 * s, line_col),
                 );
                 y += spacing;
             }
@@ -639,10 +648,10 @@ fn draw_paper_pattern(
 
     if paper.pattern != PaperPattern::Cornell {
         if let Some(margin) = paper.margin_color {
-            let mx = rect.left() + 42.0;
+            let mx = 42.0;
             painter.line_segment(
-                [egui::pos2(mx, rect.top()), egui::pos2(mx, rect.bottom())],
-                egui::Stroke::new(1.1, to_egui_color(margin)),
+                [map(mx, 0.0), map(mx, h)],
+                egui::Stroke::new(1.1 * s, to_egui_color(margin)),
             );
         }
     }
@@ -657,6 +666,9 @@ fn draw_single_stroke(
     dy: f32,
     transform: Option<&ActiveTransformState>,
     is_selected: bool,
+    sx: f32,
+    sy: f32,
+    scale: f32,
 ) {
     let tx_pt = |px: f32, py: f32| -> (f32, f32) {
         if let Some(tr) = transform.filter(|_| is_selected) {
@@ -672,6 +684,8 @@ fn draw_single_stroke(
             (px + dx, py + dy)
         }
     };
+    let to_screen =
+        |p: (f32, f32)| egui::pos2(rect.left() + p.0 * sx, rect.top() + p.1 * sy);
 
     let color = if stroke.is_highlighter {
         egui::Color32::from_rgba_unmultiplied(
@@ -691,15 +705,15 @@ fn draw_single_stroke(
         let p1 = tx_pt(stroke.points[1].x, stroke.points[1].y);
         let p2 = tx_pt(stroke.points[2].x, stroke.points[2].y);
         let p4 = tx_pt(stroke.points[4].x, stroke.points[4].y);
-        let s0 = egui::pos2(rect.left() + p0.0, rect.top() + p0.1);
-        let tip = egui::pos2(rect.left() + p1.0, rect.top() + p1.1);
-        let w1 = egui::pos2(rect.left() + p2.0, rect.top() + p2.1);
-        let w2 = egui::pos2(rect.left() + p4.0, rect.top() + p4.1);
-        let st = egui::Stroke::new(stroke.width, color);
+        let s0 = to_screen(p0);
+        let tip = to_screen(p1);
+        let w1 = to_screen(p2);
+        let w2 = to_screen(p4);
+        let st = egui::Stroke::new((stroke.width * scale).max(0.8), color);
         painter.line_segment([s0, tip], st);
         painter.line_segment([tip, w1], st);
         painter.line_segment([tip, w2], st);
-        painter.circle_filled(tip, (stroke.width * 0.5).max(0.8), color);
+        painter.circle_filled(tip, (stroke.width * scale * 0.5).max(0.8), color);
         return;
     }
 
@@ -709,10 +723,7 @@ fn draw_single_stroke(
         stroke.points.iter().map(|p| (p.x, p.y)).collect()
     }
     .into_iter()
-    .map(|(px, py)| {
-        let (nx, ny) = tx_pt(px, py);
-        egui::pos2(rect.left() + nx, rect.top() + ny)
-    })
+    .map(|(px, py)| to_screen(tx_pt(px, py)))
     .collect();
 
     if stroke.filled && pts.len() >= 3 {
@@ -724,15 +735,15 @@ fn draw_single_stroke(
             painter.add(egui::Shape::convex_polygon(
                 poly,
                 color,
-                egui::Stroke::new(stroke.width.max(1.0), color),
+                egui::Stroke::new((stroke.width * scale).max(1.0), color),
             ));
         }
     } else if pts.len() == 1 {
-        painter.circle_filled(pts[0], (stroke.width * 0.5).max(1.0), color);
+        painter.circle_filled(pts[0], (stroke.width * scale * 0.5).max(1.0), color);
     } else if pts.len() >= 2 {
         painter.add(egui::Shape::line(
             pts.clone(),
-            egui::Stroke::new(stroke.width, color),
+            egui::Stroke::new((stroke.width * scale).max(0.6), color),
         ));
     }
 
@@ -793,6 +804,15 @@ pub fn draw_page_in_rect(
     );
     let painter = ui.painter_at(rect);
 
+    // Coordenadas lógicas fixas da página -> pixéis no ecrã (escala uniforme para caber na janela).
+    let sx = (rect.width() / PAGE_LOGICAL_WIDTH).max(0.001);
+    let sy = (rect.height() / PAGE_LOGICAL_HEIGHT).max(0.001);
+    let scale = ((sx + sy) * 0.5).max(0.001);
+    let local_to_screen = |lx: f32, ly: f32| {
+        egui::pos2(rect.left() + lx * sx, rect.top() + ly * sy)
+    };
+    let screen_to_local = |p: egui::Pos2| ((p.x - rect.left()) / sx, (p.y - rect.top()) / sy);
+
     let rounding = if single_page {
         egui::CornerRadius::same(10)
     } else if is_left {
@@ -821,13 +841,13 @@ pub fn draw_page_in_rect(
         let uv = egui::Rect::from_min_max(
             egui::pos2(0.0, 0.0),
             egui::pos2(
-                (rect.width() / 256.0).max(1.0),
-                (rect.height() / 256.0).max(1.0),
+                (PAGE_LOGICAL_WIDTH / 256.0).max(1.0),
+                (PAGE_LOGICAL_HEIGHT / 256.0).max(1.0),
             ),
         );
         painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
     }
-    draw_paper_pattern(&painter, rect, paper, dark_mode);
+    draw_paper_pattern(&painter, rect, paper, dark_mode, sx, sy);
 
     // 2. Camada ghosting sutil (verso da folha espelhado)
     if let Some(ghost) = GhostingResolver::resolve(vm.notebook(), page.number) {
@@ -841,17 +861,17 @@ pub fn draw_page_in_rect(
             .into_iter()
             .map(|(px, py)| {
                 let gx = if ghost.mirror_horizontal {
-                    rect.right() - px
+                    PAGE_LOGICAL_WIDTH - px
                 } else {
-                    rect.left() + px
+                    px
                 };
-                egui::pos2(gx, rect.top() + py)
+                local_to_screen(gx, py)
             })
             .collect();
             if pts.len() == 1 {
                 painter.circle_filled(
                     pts[0],
-                    (stroke.width * 0.5).max(0.8),
+                    (stroke.width * scale * 0.5).max(0.8),
                     egui::Color32::from_rgba_unmultiplied(
                         stroke.color.r,
                         stroke.color.g,
@@ -863,7 +883,7 @@ pub fn draw_page_in_rect(
                 painter.add(egui::Shape::line(
                     pts,
                     egui::Stroke::new(
-                        stroke.width,
+                        (stroke.width * scale).max(0.5),
                         egui::Color32::from_rgba_unmultiplied(
                             stroke.color.r,
                             stroke.color.g,
@@ -878,6 +898,7 @@ pub fn draw_page_in_rect(
 
     let sel = vm.selection().clone();
     let is_sel_page = sel.page == Some(page.number);
+    // Delta em coordenadas lógicas da página (independente do tamanho da janela).
     let move_delta = active_move_drag
         .as_ref()
         .filter(|m| m.page == page.number)
@@ -931,9 +952,9 @@ pub fn draw_page_in_rect(
                     img.rotation_rad,
                 )
             };
-        let center_screen = egui::pos2(rect.left() + cx_local, rect.top() + cy_local);
-        let hw = draw_w * 0.5;
-        let hh = draw_h * 0.5;
+        let center_screen = local_to_screen(cx_local, cy_local);
+        let hw = draw_w * 0.5 * sx;
+        let hh = draw_h * 0.5 * sy;
         let ca = draw_rot.cos();
         let sa = draw_rot.sin();
         let rot_pt = |lx: f32, ly: f32| {
@@ -972,7 +993,10 @@ pub fn draw_page_in_rect(
         mesh.add_triangle(0, 2, 3);
         painter.add(egui::Shape::mesh(mesh));
 
-        let img_rect = egui::Rect::from_center_size(center_screen, egui::vec2(draw_w, draw_h));
+        let img_rect = egui::Rect::from_center_size(
+            center_screen,
+            egui::vec2(draw_w * sx, draw_h * sy),
+        );
         image_hit_rects.push((img.id, img_rect));
 
         if is_selected && transform_for_page.is_none() {
@@ -1007,7 +1031,18 @@ pub fn draw_page_in_rect(
     for stroke in page.layers.strokes.iter().filter(|s| s.is_highlighter) {
         let is_selected = is_sel_page && sel.strokes.contains(&stroke.id);
         let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
-        draw_single_stroke(&painter, stroke, rect, dx, dy, transform_for_page, is_selected);
+        draw_single_stroke(
+            &painter,
+            stroke,
+            rect,
+            dx,
+            dy,
+            transform_for_page,
+            is_selected,
+            sx,
+            sy,
+            scale,
+        );
     }
 
     // 3b. Camada de tabelas
@@ -1015,17 +1050,40 @@ pub fn draw_page_in_rect(
     for tbl in &page.layers.tables {
         let is_selected = is_sel_page && sel.tables.contains(&tbl.id);
         let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
-        let tx = rect.left() + tbl.x + dx;
-        let ty = rect.top() + tbl.y + dy;
-        let total_w = tbl.total_width();
-        let total_h = tbl.total_height();
-        let st = egui::Stroke::new(tbl.stroke_width, to_egui_color(tbl.color));
+        let transform = transform_for_page.filter(|_| is_selected);
+        let (base_x, base_y, scale_w, scale_h) = if let Some(tr) = transform {
+            let old_w = tbl.total_width();
+            let old_h = tbl.total_height();
+            let (px, py) = (tbl.x + old_w * 0.5, tbl.y + old_h * 0.5);
+            let rx = (px - tr.center.0) * tr.scale_x;
+            let ry = (py - tr.center.1) * tr.scale_y;
+            let ca = tr.angle_rad.cos();
+            let sa = tr.angle_rad.sin();
+            let ncx = tr.center.0 + rx * ca - ry * sa + tr.dx;
+            let ncy = tr.center.1 + rx * sa + ry * ca + tr.dy;
+            let sw = tr.scale_x.abs();
+            let sh = tr.scale_y.abs();
+            let new_w = old_w * sw;
+            let new_h = old_h * sh;
+            (ncx - new_w * 0.5, ncy - new_h * 0.5, sw, sh)
+        } else {
+            (tbl.x + dx, tbl.y + dy, 1.0, 1.0)
+        };
+        let top_left = local_to_screen(base_x, base_y);
+        let tx = top_left.x;
+        let ty = top_left.y;
+        let total_w = tbl.total_width() * scale_w * sx;
+        let total_h = tbl.total_height() * scale_h * sy;
+        let st = egui::Stroke::new(
+            (tbl.stroke_width * scale).max(0.6),
+            to_egui_color(tbl.color),
+        );
         let outer = egui::Rect::from_min_size(egui::pos2(tx, ty), egui::vec2(total_w, total_h));
         painter.rect_stroke(outer, 0.0, st, egui::StrokeKind::Middle);
 
         let mut cx = tx;
         for (i, &cw) in tbl.col_widths.iter().enumerate() {
-            cx += cw;
+            cx += cw * scale_w * sx;
             painter.line_segment([egui::pos2(cx, ty), egui::pos2(cx, ty + total_h)], st);
             let hit = egui::Rect::from_min_max(
                 egui::pos2(cx - 5.0, ty),
@@ -1035,7 +1093,7 @@ pub fn draw_page_in_rect(
         }
         let mut ry = ty;
         for (i, &rh) in tbl.row_heights.iter().enumerate() {
-            ry += rh;
+            ry += rh * scale_h * sy;
             painter.line_segment([egui::pos2(tx, ry), egui::pos2(tx + total_w, ry)], st);
             let hit = egui::Rect::from_min_max(
                 egui::pos2(tx, ry - 5.0),
@@ -1043,7 +1101,7 @@ pub fn draw_page_in_rect(
             );
             table_dividers.push((tbl.id, false, i, hit));
         }
-        if is_selected {
+        if is_selected && transform.is_none() {
             painter.rect_stroke(
                 outer.expand(3.0),
                 2.0,
@@ -1057,7 +1115,18 @@ pub fn draw_page_in_rect(
     for stroke in page.layers.strokes.iter().filter(|s| !s.is_highlighter) {
         let is_selected = is_sel_page && sel.strokes.contains(&stroke.id);
         let (dx, dy) = if is_selected { move_delta } else { (0.0, 0.0) };
-        draw_single_stroke(&painter, stroke, rect, dx, dy, transform_for_page, is_selected);
+        draw_single_stroke(
+            &painter,
+            stroke,
+            rect,
+            dx,
+            dy,
+            transform_for_page,
+            is_selected,
+            sx,
+            sy,
+            scale,
+        );
     }
 
     // 4. Camada blocos de texto (com LayoutJob por linha e edição inline isolada em Area)
@@ -1140,10 +1209,11 @@ pub fn draw_page_in_rect(
                     cur_h = tr.current_height;
                 }
 
-                let edit_pos = egui::pos2(rect.left() + cur_x, rect.top() + cur_y);
-                let wrap_w = cur_w.max(120.0);
-                let min_h = cur_h.max(block.font_size * 1.6);
-                let font_id = font_id_for(block.font_family.as_deref(), block.font_size);
+                let edit_pos = local_to_screen(cur_x, cur_y);
+                let wrap_w = cur_w.max(120.0) * sx;
+                let min_h = cur_h.max(block.font_size * 1.6) * scale;
+                let font_id =
+                    font_id_for(block.font_family.as_deref(), block.font_size * scale);
                 let col = to_egui_color(block.color);
                 let underline = block.underline;
                 let strikethrough = block.strikethrough;
@@ -1233,7 +1303,7 @@ pub fn draw_page_in_rect(
                     &painter,
                     &mut text_resize_handles,
                     area_rect.expand(2.0),
-                    area_rect.height(),
+                    area_rect.height() / scale,
                     block,
                 );
 
@@ -1255,6 +1325,7 @@ pub fn draw_page_in_rect(
             }
         } else {
             let is_selected = is_sel_page && sel.texts.contains(&block.id);
+            let transform = transform_for_page.filter(|_| is_selected);
             let mut render_block = block.clone();
             if let Some(tr) = active_text_transform
                 .as_ref()
@@ -1264,15 +1335,29 @@ pub fn draw_page_in_rect(
                 render_block.y = tr.current_y;
                 render_block.width = tr.current_width;
                 render_block.height = Some(tr.current_height);
+            } else if let Some(tr) = transform {
+                let rx = (block.x - tr.center.0) * tr.scale_x;
+                let ry = (block.y - tr.center.1) * tr.scale_y;
+                let ca = tr.angle_rad.cos();
+                let sa = tr.angle_rad.sin();
+                render_block.x = tr.center.0 + rx * ca - ry * sa + tr.dx;
+                render_block.y = tr.center.1 + rx * sa + ry * ca + tr.dy;
+                render_block.width *= tr.scale_x.abs();
+                if let Some(h) = block.height {
+                    render_block.height = Some(h * tr.scale_y.abs());
+                }
             } else if is_selected {
                 render_block.x += move_delta.0;
                 render_block.y += move_delta.1;
             }
 
-            let font_id = font_id_for(render_block.font_family.as_deref(), render_block.font_size);
+            let font_id = font_id_for(
+                render_block.font_family.as_deref(),
+                render_block.font_size * scale,
+            );
             let col = to_egui_color(render_block.color);
-            let pos = egui::pos2(rect.left() + render_block.x, rect.top() + render_block.y);
-            let wrap_w = render_block.width.max(80.0);
+            let pos = local_to_screen(render_block.x, render_block.y);
+            let wrap_w = render_block.width.max(80.0) * sx;
 
             if render_block.bold {
                 let bold_job = build_text_layout_job(
@@ -1284,7 +1369,7 @@ pub fn draw_page_in_rect(
                     false,
                 );
                 let bold_galley = painter.layout_job(bold_job);
-                painter.galley(pos + egui::vec2(0.7, 0.0), bold_galley, col);
+                painter.galley(pos + egui::vec2(0.7 * scale, 0.0), bold_galley, col);
             }
 
             let job = build_text_layout_job(
@@ -1299,20 +1384,20 @@ pub fn draw_page_in_rect(
             let box_h = galley
                 .size()
                 .y
-                .max(render_block.height.unwrap_or(0.0))
-                .max(render_block.font_size * 1.4);
+                .max(render_block.height.unwrap_or(0.0) * sy)
+                .max(render_block.font_size * 1.4 * scale);
             let text_rect = egui::Rect::from_min_size(
                 pos,
                 egui::vec2(galley.size().x.max(wrap_w), box_h),
             );
             painter.galley(pos, galley, col);
 
-            if is_selected {
+            if is_selected && transform.is_none() {
                 push_handles(
                     &painter,
                     &mut text_resize_handles,
                     text_rect.expand(4.0),
-                    box_h,
+                    box_h / scale,
                     block,
                 );
             }
@@ -1321,10 +1406,10 @@ pub fn draw_page_in_rect(
 
     // Número da página 1-indexed no rodapé
     painter.text(
-        egui::pos2(rect.center().x, rect.bottom() - 12.0),
+        local_to_screen(PAGE_LOGICAL_WIDTH * 0.5, PAGE_LOGICAL_HEIGHT - 12.0),
         egui::Align2::CENTER_CENTER,
         format!("{}", page.number.get()),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional((11.0 * scale).max(7.0)),
         egui::Color32::from_rgb(120, 110, 96),
     );
 
@@ -1355,8 +1440,23 @@ pub fn draw_page_in_rect(
             ctx_action = PageContextAction::PasteImageClipboard(page.number);
             ui.close_menu();
         }
+        if vm.has_clipboard_content()
+            && ui
+                .button(format!("📋 {}", strings.paste_selection()))
+                .clicked()
+        {
+            ctx_action = PageContextAction::PasteSelection(page.number);
+            ui.close_menu();
+        }
         ui.separator();
         if !vm.selection().is_empty() && vm.selection().page == Some(page.number) {
+            if ui
+                .button(format!("📄 {}", strings.copy_selection()))
+                .clicked()
+            {
+                let _ = vm.dispatch(NotebookCommand::CopySelection);
+                ui.close_menu();
+            }
             if ui.button(format!("⟲ {}", strings.transform())).clicked() {
                 ctx_action = PageContextAction::StartTransform(page.number);
                 ui.close_menu();
@@ -1404,10 +1504,12 @@ pub fn draw_page_in_rect(
     // Interação prioritária com overlay de Transformação (Ctrl+T)
     if let Some(tr) = active_transform.as_mut() {
         if tr.page == page.number {
-            let cx = rect.left() + tr.center.0 + tr.dx;
-            let cy = rect.top() + tr.center.1 + tr.dy;
-            let hw = tr.half_size.0 * tr.scale_x.abs().max(0.15);
-            let hh = tr.half_size.1 * tr.scale_y.abs().max(0.15);
+            let center_local = (tr.center.0 + tr.dx, tr.center.1 + tr.dy);
+            let center_screen = local_to_screen(center_local.0, center_local.1);
+            let cx = center_screen.x;
+            let cy = center_screen.y;
+            let hw = tr.half_size.0 * tr.scale_x.abs().max(0.15) * sx;
+            let hh = tr.half_size.1 * tr.scale_y.abs().max(0.15) * sy;
             let cos_a = tr.angle_rad.cos();
             let sin_a = tr.angle_rad.sin();
             let rot = |lx: f32, ly: f32| {
@@ -1435,7 +1537,7 @@ pub fn draw_page_in_rect(
 
             if primary_pressed {
                 if let Some(pos) = pointer_pos {
-                    let local = (pos.x - rect.left(), pos.y - rect.top());
+                    let local = screen_to_local(pos);
                     let handle = if pos.distance(rot_handle) <= 12.0 {
                         Some(TransformHandle::Rotate)
                     } else if pos.distance(nw) <= 10.0 {
@@ -1446,7 +1548,7 @@ pub fn draw_page_in_rect(
                         Some(TransformHandle::ScaleSW)
                     } else if pos.distance(se) <= 10.0 {
                         Some(TransformHandle::ScaleSE)
-                    } else if pos.distance(egui::pos2(cx, cy)) <= hw.max(hh) + 12.0 {
+                    } else if pos.distance(center_screen) <= hw.max(hh) + 12.0 {
                         Some(TransformHandle::Move)
                     } else {
                         None
@@ -1463,7 +1565,7 @@ pub fn draw_page_in_rect(
                 }
             } else if primary_down {
                 if let (Some(h), Some(pos)) = (tr.dragging, pointer_pos) {
-                    let local = (pos.x - rect.left(), pos.y - rect.top());
+                    let local = screen_to_local(pos);
                     let ddx = local.0 - tr.drag_start_pointer.0;
                     let ddy = local.1 - tr.drag_start_pointer.1;
                     match h {
@@ -1528,8 +1630,9 @@ pub fn draw_page_in_rect(
         if ir.page == page.number {
             if primary_down {
                 if let Some(pos) = pointer_pos {
-                    let dx = (pos.x - rect.left()) - ir.start_pointer.0;
-                    let dy = (pos.y - rect.top()) - ir.start_pointer.1;
+                    let local = screen_to_local(pos);
+                    let dx = local.0 - ir.start_pointer.0;
+                    let dy = local.1 - ir.start_pointer.1;
                     ir.current_w = (ir.orig_w + dx).max(24.0);
                     ir.current_h = (ir.orig_h + dy).max(24.0);
                 }
@@ -1572,7 +1675,7 @@ pub fn draw_page_in_rect(
                     *active_image_resize = Some(ActiveImageResize {
                         page: page.number,
                         id: *img_id,
-                        start_pointer: (pos.x - rect.left(), pos.y - rect.top()),
+                        start_pointer: screen_to_local(pos),
                         orig_x: *x,
                         orig_y: *y,
                         orig_w: *w,
@@ -1595,8 +1698,7 @@ pub fn draw_page_in_rect(
                             id: *img_id,
                         });
                         if matches!(vm.active_tool(), ToolKind::Move) {
-                            let lx = pos.x - rect.left();
-                            let ly = pos.y - rect.top();
+                            let (lx, ly) = screen_to_local(pos);
                             *active_move_drag = Some(ActiveMoveDrag {
                                 page: page.number,
                                 start: (lx, ly),
@@ -1616,8 +1718,13 @@ pub fn draw_page_in_rect(
             if primary_down {
                 if let Some(pos) = pointer_pos {
                     let cur = if td.is_col { pos.x } else { pos.y };
-                    let delta = cur - td.last_pointer;
-                    if delta.abs() > 0.5 {
+                    let delta_screen = cur - td.last_pointer;
+                    let delta = if td.is_col {
+                        delta_screen / sx
+                    } else {
+                        delta_screen / sy
+                    };
+                    if delta_screen.abs() > 0.5 {
                         let _ = vm.dispatch(NotebookCommand::ResizeTableDivider {
                             page: td.page,
                             id: td.id,
@@ -1662,24 +1769,27 @@ pub fn draw_page_in_rect(
         if tr.page == page.number {
             if primary_down {
                 if let Some(pos) = pointer_pos {
-                    let lx = pos.x - rect.left();
-                    let ly = pos.y - rect.top();
+                    let (lx, ly) = screen_to_local(pos);
                     let dx = lx - tr.start_pointer.0;
                     let dy = ly - tr.start_pointer.1;
                     match tr.kind {
                         TextTransformKind::Move => {
-                            tr.current_x = (tr.orig_x + dx).clamp(4.0, rect.width() - 40.0);
-                            tr.current_y = (tr.orig_y + dy).clamp(4.0, rect.height() - 24.0);
+                            tr.current_x = (tr.orig_x + dx).clamp(4.0, PAGE_LOGICAL_WIDTH - 40.0);
+                            tr.current_y = (tr.orig_y + dy).clamp(4.0, PAGE_LOGICAL_HEIGHT - 24.0);
                         }
                         TextTransformKind::ResizeWidth => {
-                            tr.current_width = (tr.orig_width + dx).clamp(60.0, rect.width() - tr.orig_x - 8.0);
+                            tr.current_width = (tr.orig_width + dx)
+                                .clamp(60.0, (PAGE_LOGICAL_WIDTH - tr.orig_x - 8.0).max(60.0));
                         }
                         TextTransformKind::ResizeHeight => {
-                            tr.current_height = (tr.orig_height + dy).clamp(24.0, rect.height() - tr.orig_y - 16.0);
+                            tr.current_height = (tr.orig_height + dy)
+                                .clamp(24.0, (PAGE_LOGICAL_HEIGHT - tr.orig_y - 16.0).max(24.0));
                         }
                         TextTransformKind::ResizeBoth => {
-                            tr.current_width = (tr.orig_width + dx).clamp(60.0, rect.width() - tr.orig_x - 8.0);
-                            tr.current_height = (tr.orig_height + dy).clamp(24.0, rect.height() - tr.orig_y - 16.0);
+                            tr.current_width = (tr.orig_width + dx)
+                                .clamp(60.0, (PAGE_LOGICAL_WIDTH - tr.orig_x - 8.0).max(60.0));
+                            tr.current_height = (tr.orig_height + dy)
+                                .clamp(24.0, (PAGE_LOGICAL_HEIGHT - tr.orig_y - 16.0).max(24.0));
                         }
                     }
                 }
@@ -1716,7 +1826,7 @@ pub fn draw_page_in_rect(
 
     if primary_pressed {
         if let Some(pos) = pointer_in_rect {
-            let local_pt = (pos.x - rect.left(), pos.y - rect.top());
+            let local_pt = screen_to_local(pos);
             for h in &text_resize_handles {
                 let kind = if h.corner_h.contains(pos) {
                     Some(TextTransformKind::ResizeBoth)
@@ -1763,7 +1873,7 @@ pub fn draw_page_in_rect(
                 if urls.is_empty() {
                     continue;
                 }
-                let b_rect = measure_text_block_rect(&painter, block, rect.min);
+                let b_rect = measure_text_block_rect(&painter, block, rect.min, sx, sy, scale);
                 if b_rect.expand(3.0).contains(pos)
                     && matches!(vm.active_tool(), ToolKind::Move | ToolKind::RectSelect | ToolKind::Pen { .. })
                 {
@@ -1781,9 +1891,10 @@ pub fn draw_page_in_rect(
         ToolKind::Pen { color, width } => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
+                    let (lx, ly) = screen_to_local(pos);
                     let local = StrokePoint {
-                        x: pos.x - rect.left(),
-                        y: pos.y - rect.top(),
+                        x: lx,
+                        y: ly,
                         pressure: 1.0,
                     };
                     *active_stroke = Some((page.number, vec![local]));
@@ -1792,15 +1903,17 @@ pub fn draw_page_in_rect(
                 if let Some(pos) = pointer_in_rect {
                     if let Some((stroke_page, pts)) = active_stroke.as_mut() {
                         if *stroke_page == page.number {
+                            let (lx, ly) = screen_to_local(pos);
                             let local = StrokePoint {
-                                x: pos.x - rect.left(),
-                                y: pos.y - rect.top(),
+                                x: lx,
+                                y: ly,
                                 pressure: 1.0,
                             };
+                            let min_d = 0.5 / scale.max(0.001);
                             let should_push = pts.last().is_none_or(|prev| {
                                 let dx = prev.x - local.x;
                                 let dy = prev.y - local.y;
-                                dx * dx + dy * dy >= 0.25
+                                dx * dx + dy * dy >= min_d * min_d
                             });
                             if should_push {
                                 pts.push(local);
@@ -1814,19 +1927,19 @@ pub fn draw_page_in_rect(
                 if *stroke_page == page.number {
                     if pts.len() == 1 {
                         painter.circle_filled(
-                            egui::pos2(rect.left() + pts[0].x, rect.top() + pts[0].y),
-                            (width * 0.5).max(1.0),
+                            local_to_screen(pts[0].x, pts[0].y),
+                            (width * scale * 0.5).max(1.0),
                             to_egui_color(color),
                         );
                     } else if pts.len() >= 2 {
                         let smoothed = smooth_stroke_points(pts, 5);
                         let screen_pts: Vec<egui::Pos2> = smoothed
                             .into_iter()
-                            .map(|(px, py)| egui::pos2(rect.left() + px, rect.top() + py))
+                            .map(|(px, py)| local_to_screen(px, py))
                             .collect();
                         painter.add(egui::Shape::line(
                             screen_pts,
-                            egui::Stroke::new(width, to_egui_color(color)),
+                            egui::Stroke::new((width * scale).max(0.6), to_egui_color(color)),
                         ));
                     }
                 }
@@ -1854,9 +1967,10 @@ pub fn draw_page_in_rect(
             );
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
+                    let (lx, ly) = screen_to_local(pos);
                     let local = StrokePoint {
-                        x: pos.x - rect.left(),
-                        y: pos.y - rect.top(),
+                        x: lx,
+                        y: ly,
                         pressure: 1.0,
                     };
                     *active_stroke = Some((page.number, vec![local]));
@@ -1865,15 +1979,17 @@ pub fn draw_page_in_rect(
                 if let Some(pos) = pointer_in_rect {
                     if let Some((stroke_page, pts)) = active_stroke.as_mut() {
                         if *stroke_page == page.number {
+                            let (lx, ly) = screen_to_local(pos);
                             let local = StrokePoint {
-                                x: pos.x - rect.left(),
-                                y: pos.y - rect.top(),
+                                x: lx,
+                                y: ly,
                                 pressure: 1.0,
                             };
+                            let min_d = 0.5 / scale.max(0.001);
                             let should_push = pts.last().is_none_or(|prev| {
                                 let dx = prev.x - local.x;
                                 let dy = prev.y - local.y;
-                                dx * dx + dy * dy >= 0.25
+                                dx * dx + dy * dy >= min_d * min_d
                             });
                             if should_push {
                                 pts.push(local);
@@ -1887,11 +2003,11 @@ pub fn draw_page_in_rect(
                     let smoothed = smooth_stroke_points(pts, 4);
                     let screen_pts: Vec<egui::Pos2> = smoothed
                         .into_iter()
-                        .map(|(px, py)| egui::pos2(rect.left() + px, rect.top() + py))
+                        .map(|(px, py)| local_to_screen(px, py))
                         .collect();
                     painter.add(egui::Shape::line(
                         screen_pts,
-                        egui::Stroke::new(width, preview_col),
+                        egui::Stroke::new((width * scale).max(0.6), preview_col),
                     ));
                 }
             }
@@ -1917,7 +2033,7 @@ pub fn draw_page_in_rect(
         } => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
-                    let pt = (pos.x - rect.left(), pos.y - rect.top());
+                    let pt = screen_to_local(pos);
                     *active_shape = Some(ActiveShapeDrag {
                         page: page.number,
                         kind,
@@ -1930,7 +2046,7 @@ pub fn draw_page_in_rect(
                 if let Some(pos) = pointer_in_rect {
                     if let Some(s) = active_shape.as_mut() {
                         if s.page == page.number {
-                            s.current = (pos.x - rect.left(), pos.y - rect.top());
+                            s.current = screen_to_local(pos);
                         }
                     }
                 }
@@ -1947,7 +2063,18 @@ pub fn draw_page_in_rect(
                         filled: s.filled && matches!(s.kind, ShapeKind::Rectangle | ShapeKind::Circle),
                         points: preview,
                     };
-                    draw_single_stroke(&painter, &temp, rect, 0.0, 0.0, None, false);
+                    draw_single_stroke(
+                        &painter,
+                        &temp,
+                        rect,
+                        0.0,
+                        0.0,
+                        None,
+                        false,
+                        sx,
+                        sy,
+                        scale,
+                    );
                 }
             }
             if primary_released {
@@ -1974,7 +2101,7 @@ pub fn draw_page_in_rect(
         } => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
-                    let pt = (pos.x - rect.left(), pos.y - rect.top());
+                    let pt = screen_to_local(pos);
                     *active_table = Some(ActiveTableDrag {
                         page: page.number,
                         rows,
@@ -1989,18 +2116,25 @@ pub fn draw_page_in_rect(
                 if let Some(pos) = pointer_in_rect {
                     if let Some(t) = active_table.as_mut() {
                         if t.page == page.number {
-                            t.current = (pos.x - rect.left(), pos.y - rect.top());
+                            t.current = screen_to_local(pos);
                         }
                     }
                 }
             }
             if let Some(t) = active_table.as_ref() {
                 if t.page == page.number {
-                    let x0 = t.start.0.min(t.current.0) + rect.left();
-                    let y0 = t.start.1.min(t.current.1) + rect.top();
-                    let w = (t.current.0 - t.start.0).abs();
-                    let h = (t.current.1 - t.start.1).abs();
-                    let st = egui::Stroke::new(t.stroke_width, to_egui_color(t.color));
+                    let tl = local_to_screen(
+                        t.start.0.min(t.current.0),
+                        t.start.1.min(t.current.1),
+                    );
+                    let x0 = tl.x;
+                    let y0 = tl.y;
+                    let w = (t.current.0 - t.start.0).abs() * sx;
+                    let h = (t.current.1 - t.start.1).abs() * sy;
+                    let st = egui::Stroke::new(
+                        (t.stroke_width * scale).max(0.6),
+                        to_egui_color(t.color),
+                    );
                     let pr = egui::Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(w, h));
                     painter.rect_stroke(pr, 0.0, st, egui::StrokeKind::Middle);
                     for c in 1..t.cols {
@@ -2043,12 +2177,17 @@ pub fn draw_page_in_rect(
                     EraserMode::WholeStroke => egui::Color32::from_rgba_unmultiplied(210, 60, 60, 160),
                     EraserMode::Area => egui::Color32::from_rgba_unmultiplied(56, 132, 244, 175),
                 };
-                painter.circle_stroke(pos, radius, egui::Stroke::new(1.2, ring_color));
+                painter.circle_stroke(
+                    pos,
+                    (radius * scale).max(2.0),
+                    egui::Stroke::new(1.2, ring_color),
+                );
                 if primary_down {
+                    let (lx, ly) = screen_to_local(pos);
                     let _ = vm.dispatch(NotebookCommand::EraseAt {
                         page: page.number,
-                        x: pos.x - rect.left(),
-                        y: pos.y - rect.top(),
+                        x: lx,
+                        y: ly,
                     });
                 }
             }
@@ -2056,10 +2195,10 @@ pub fn draw_page_in_rect(
         ToolKind::Text { .. } => {
             if response.clicked() {
                 if let Some(pos) = pointer_in_rect {
-                    let lx = pos.x - rect.left();
-                    let ly = pos.y - rect.top();
+                    let (lx, ly) = screen_to_local(pos);
                     let hit_existing = page.layers.text_blocks.iter().find(|b| {
-                        let b_rect = measure_text_block_rect(&painter, b, rect.min);
+                        let b_rect =
+                            measure_text_block_rect(&painter, b, rect.min, sx, sy, scale);
                         b_rect.expand(4.0).contains(pos)
                     });
                     if let Some(existing) = hit_existing {
@@ -2100,7 +2239,7 @@ pub fn draw_page_in_rect(
         ToolKind::RectSelect => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
-                    let pt = (pos.x - rect.left(), pos.y - rect.top());
+                    let pt = screen_to_local(pos);
                     *active_sel_drag = Some(ActiveSelectionDrag::Rect {
                         page: page.number,
                         start: pt,
@@ -2116,7 +2255,7 @@ pub fn draw_page_in_rect(
                     }) = active_sel_drag.as_mut()
                     {
                         if *sp == page.number {
-                            *current = (pos.x - rect.left(), pos.y - rect.top());
+                            *current = screen_to_local(pos);
                         }
                     }
                 }
@@ -2129,8 +2268,8 @@ pub fn draw_page_in_rect(
             {
                 if *sp == page.number {
                     let sel_rect = egui::Rect::from_two_pos(
-                        egui::pos2(rect.left() + start.0, rect.top() + start.1),
-                        egui::pos2(rect.left() + current.0, rect.top() + current.1),
+                        local_to_screen(start.0, start.1),
+                        local_to_screen(current.0, current.1),
                     );
                     painter.rect_filled(
                         sel_rect,
@@ -2170,7 +2309,7 @@ pub fn draw_page_in_rect(
         ToolKind::LassoSelect => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
-                    let pt = (pos.x - rect.left(), pos.y - rect.top());
+                    let pt = screen_to_local(pos);
                     *active_sel_drag = Some(ActiveSelectionDrag::Lasso {
                         page: page.number,
                         points: vec![pt],
@@ -2182,7 +2321,7 @@ pub fn draw_page_in_rect(
                         active_sel_drag.as_mut()
                     {
                         if *sp == page.number {
-                            points.push((pos.x - rect.left(), pos.y - rect.top()));
+                            points.push(screen_to_local(pos));
                         }
                     }
                 }
@@ -2192,7 +2331,7 @@ pub fn draw_page_in_rect(
                 if *sp == page.number && points.len() >= 2 {
                     let mut screen_pts: Vec<egui::Pos2> = points
                         .iter()
-                        .map(|(px, py)| egui::pos2(rect.left() + px, rect.top() + py))
+                        .map(|(px, py)| local_to_screen(*px, *py))
                         .collect();
                     screen_pts.push(screen_pts[0]);
                     painter.add(egui::Shape::line(
@@ -2220,8 +2359,7 @@ pub fn draw_page_in_rect(
         ToolKind::Move => {
             if primary_pressed {
                 if let Some(pos) = pointer_in_rect {
-                    let lx = pos.x - rect.left();
-                    let ly = pos.y - rect.top();
+                    let (lx, ly) = screen_to_local(pos);
                     // Se nada estiver selecionado nesta página, seleciona o elemento sob o cursor
                     if vm.selection().page != Some(page.number) || vm.selection().is_empty() {
                         let _ = vm.dispatch(NotebookCommand::SelectByRect {
@@ -2244,7 +2382,7 @@ pub fn draw_page_in_rect(
                 if let Some(pos) = pointer_in_rect {
                     if let Some(m) = active_move_drag.as_mut() {
                         if m.page == page.number {
-                            m.current = (pos.x - rect.left(), pos.y - rect.top());
+                            m.current = screen_to_local(pos);
                         }
                     }
                 }
