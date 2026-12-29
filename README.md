@@ -10,7 +10,7 @@
 
   [![CI](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml)
   [![Release](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml)
-  [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 </div>
 
 ---
@@ -130,4 +130,4 @@ Consultar [`CHANGELOG.md`](CHANGELOG.md) para o registo detalhado de novidades, 
 
 ## Licença
 
-Distribuído sob a licença [MIT](LICENSE).
+Distribuído sob a licença [Apache 2.0](LICENSE).

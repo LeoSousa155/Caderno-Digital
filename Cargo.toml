@@ -10,4 +10,4 @@ members = [
 edition = "2024"
 version = "0.3.0"
 authors = ["CadernoDigital"]
-license = "MIT"
+license = "Apache-2.0"
