@@ -4,6 +4,9 @@
   <p>
     Organiza os teus cadernos, apontamentos e ideias num só lugar, com a liberdade de escrever e desenhar à mão ou com o teclado, como num caderno físico.
   </p>
+  <p>
+    <a href="https://leosousa155.github.io/Caderno-Digital/"><strong>Site oficial e downloads</strong></a>
+  </p>
 
   [![CI](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/ci.yml)
   [![Release](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml/badge.svg)](https://github.com/LeoSousa155/Caderno-Digital/actions/workflows/release.yml)
@@ -117,7 +120,8 @@ Os ficheiros-fonte dos instaladores estão organizados em [`packaging/`](packagi
 
 ## CI/CD e Releases
 
-- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Executa `cargo test --workspace` em Windows e Ubuntu a cada `push` ou `pull_request`.
+- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): Executa `cargo test --workspace` em Windows e Ubuntu a cada `push` ou `pull_request` que altere código do projeto. Alterações exclusivas ao site (`site/**`) e ao workflow de publicação não disparam o CI.
+- **Site** ([`.github/workflows/pages.yml`](.github/workflows/pages.yml)): Publica a pasta [`site/`](site/) no GitHub Pages sempre que há alterações em `site/` na branch `main` (ou por execução manual). O site é estático, sem build step, e os botões de download apontam sempre para a versão estável mais recente dos Releases.
 - **Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)): Ao criar uma tag `v*` (ex.: `v0.1.0`), compila os binários de release, gera instaladores `.msi` (Windows, WiX Toolset), `.deb` (Linux, `dpkg-deb`) e `.pkg` (macOS, `pkgbuild`) e publica automaticamente no GitHub Releases.
 
 ## Histórico de Alterações

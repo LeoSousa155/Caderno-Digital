@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f0e6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171411" media="(prefers-color-scheme: dark)">
+  <title>Caderno Digital — Escreve, desenha e organiza como num caderno</title>
+  <meta name="description" content="Aplicação gratuita e open source para escrever, desenhar e organizar apontamentos como num caderno físico. Disponível para Windows, Linux e macOS.">
+  <link rel="canonical" href="https://leosousa155.github.io/Caderno-Digital/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pt_PT">
+  <meta property="og:site_name" content="Caderno Digital">
+  <meta property="og:title" content="Caderno Digital — Escreve, desenha e organiza como num caderno">
+  <meta property="og:description" content="Aplicação gratuita e open source para escrever, desenhar e organizar apontamentos como num caderno físico. Disponível para Windows, Linux e macOS.">
+  <meta property="og:url" content="https://leosousa155.github.io/Caderno-Digital/">
+  <meta property="og:image" content="https://leosousa155.github.io/Caderno-Digital/assets/caderno-1600.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Saltar para o conteúdo</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#inicio" aria-label="Caderno Digital — início">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="assets/icon-128.webp" width="128" height="128" alt="">
+        </span>
+        <span>Caderno Digital</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Navegação principal">
+        <a href="#funcionalidades">Funcionalidades</a>
+        <a href="#download">Download</a>
+        <a href="#instalacao">Instalação</a>
+      </nav>
+
+      <a class="nav-github" href="https://github.com/LeoSousa155/Caderno-Digital" target="_blank" rel="noopener noreferrer">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 0 0-3 18.5c.5.1.7-.2.7-.5v-1.8c-2.7.6-3.3-1.2-3.3-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.6-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.3 9.3 0 0 1 4.9 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.6 0 3.8-2.3 4.6-4.5 4.9.4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5a9.5 9.5 0 0 0-3-18.5Z"/></svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="conteudo">
+    <section class="hero" id="inicio">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Aplicação desktop · Gratuita e open source</p>
+          <h1>Escreve, desenha e organiza <em>como num caderno.</em></h1>
+          <p class="lead">O Caderno Digital junta cadernos, apontamentos e ideias numa aplicação feita para caneta, teclado e papel. Escreve à mão ou com o teclado, em Windows, Linux ou macOS.</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-download" href="#download">
+              <span class="btn-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+              </span>
+              <span class="btn-text">
+                <strong data-cta-label>Ver downloads</strong>
+                <small data-cta-meta>Windows, Linux e macOS</small>
+              </span>
+            </a>
+            <a class="btn btn-ghost" href="#funcionalidades">
+              <span>Ver funcionalidades</span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15m0 0-5-5m5 5 5-5"/></svg>
+            </a>
+          </div>
+
+          <p class="os-note" id="os-note" role="status" aria-live="polite">
+            <span class="os-dot" aria-hidden="true"></span>
+            <span data-os-note-text>Escolhe o download certo para o teu sistema.</span>
+          </p>
+
+          <ul class="hero-facts" aria-label="Informação rápida">
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+              Windows, Linux e macOS
+            </li>
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+              Português, English, Español
+            </li>
+            <li>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>
+              Licença MIT
+            </li>
+          </ul>
+        </div>
+
+        <div class="hero-visual">
+          <div class="screenshot-frame screenshot-hero">
+            <picture>
+              <source type="image/webp" srcset="assets/caderno-800.webp 800w, assets/caderno-1600.webp 1600w" sizes="(max-width: 980px) 92vw, 54vw">
+              <img src="assets/caderno-1600.webp" width="1600" height="900" alt="Caderno Digital aberto em vista dupla, com apontamentos de matemática escritos à mão numa folha quadriculada." fetchpriority="high" decoding="async">
+            </picture>
+          </div>
+          <p class="screenshot-caption">Vista dupla com papel quadriculado e escrita à mão.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="funcionalidades">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Funcionalidades</p>
+          <h2>Feito para pensar <em>no papel.</em></h2>
+          <p class="section-lead">Tudo o que precisas para estudar, planear ou simplesmente rabiscar — com a liberdade de um caderno físico e o conforto de uma aplicação moderna.</p>
+        </header>
+
+        <article class="showcase-card">
+          <div class="showcase-copy">
+            <span class="feature-number" aria-hidden="true">01</span>
+            <h3>A tua estante, arrumada à tua maneira.</h3>
+            <p>Capas personalizadas, pesquisa por nome, etiquetas múltiplas e reordenação simples. Importa e exporta cadernos ou leva páginas inteiras para PDF.</p>
+            <ul class="tag-list" aria-label="Destaques da estante">
+              <li>Etiquetas</li>
+              <li>Capas personalizadas</li>
+              <li>Importar e exportar</li>
+            </ul>
+          </div>
+          <figure class="showcase-shot">
+            <picture>
+              <source type="image/webp" srcset="assets/estante-800.webp 800w, assets/estante-1600.webp 1600w" sizes="(max-width: 880px) 90vw, 52vw">
+              <img src="assets/estante-1600.webp" width="1600" height="900" alt="Estante de cadernos do Caderno Digital com capas azuis, etiquetas e uma capa personalizada com desenhos." loading="lazy" decoding="async">
+            </picture>
+          </figure>
+        </article>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H11v16H4.5A1.5 1.5 0 0 1 3 18.5zM13 4h6.5A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5H13z"/><path d="M7 8h1M17 8h1M17 12h1"/></svg>
+            </span>
+            <h3>Vista dupla realista</h3>
+            <p>Páginas em pares automáticos, textura de papel, <em>ghosting</em> do verso da folha e animação de viragem. Em janelas estreitas passa sozinha para página única.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="m4 20 4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="m13.5 7.5 3 3M4 20h6"/></svg>
+            </span>
+            <h3>Caneta, marcador e borracha</h3>
+            <p>Traço suavizado, cores favoritas, marcador que não tapa a tinta e borracha por área ou por traço inteiro.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="8" rx="1.5"/><circle cx="16.5" cy="8" r="4.5"/><path d="m3 21 4.5-7 4.5 7z"/></svg>
+            </span>
+            <h3>Formas, tabelas e imagens</h3>
+            <p>Linhas, retângulos, círculos, setas e tabelas redimensionáveis. Insere imagens do <em>clipboard</em> ou de um ficheiro.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M5 5h14M12 5v14M9 19h6"/><path d="M3 9V5h4M17 19h4v-4"/></svg>
+            </span>
+            <h3>Texto e transformação</h3>
+            <p>Texto por teclado com estilos e links, seleção por retângulo ou laço, ferramenta Mover e histórico completo de Undo/Redo.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 4.5 6v6c0 4.4 3.1 7.3 7.5 9 4.4-1.7 7.5-4.6 7.5-9V6z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg>
+            </span>
+            <h3>Os cadernos ficam contigo</h3>
+            <p>Formato binário compacto <code>.cdnb</code>, autosave configurável e exportação de páginas, seleções ou cadernos completos para PDF.</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-icon" aria-hidden="true">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H20v14.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 6.5V21M8 8h8M8 12h5"/></svg>
+            </span>
+            <h3>Papel à tua medida</h3>
+            <p>Pautado, quadriculado, pontilhado, partitura, isométrico, método Cornell ou em branco — com temas claros e escuros.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section download" id="download">
+      <div class="wrap">
+        <header class="section-head section-head-center">
+          <p class="eyebrow">Download</p>
+          <h2>Escolhe o teu sistema.</h2>
+          <p class="section-lead">O botão principal adapta-se ao teu sistema operativo. Se a deteção falhar, ou se quiseres instalar noutro computador, todas as opções ficam aqui.</p>
+        </header>
+
+        <div class="os-grid">
+          <article class="os-card" data-os="windows" aria-labelledby="os-windows">
+            <div class="os-head">
+              <span class="os-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18"/></svg>
+              </span>
+              <div>
+                <h3 id="os-windows">Windows</h3>
+                <p>Instalador .msi ou versão portátil .exe</p>
+              </div>
+            </div>
+            <div class="os-badge-slot">
+              <span class="badge" data-detected-badge hidden>Detetado neste computador</span>
+            </div>
+            <a class="os-primary" href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-windows-x86_64.msi">
+              <span class="os-primary-text">
+                <strong>Descarregar para Windows</strong>
+                <small>Instalador .msi · x64</small>
+              </span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+            </a>
+            <ul class="os-alternatives" aria-label="Outras opções para Windows">
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-windows-arm64.msi">Windows ARM64 <span>.msi</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-windows-x86_64.exe">Versão portátil x64 <span>.exe</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-windows-arm64.exe">Versão portátil ARM64 <span>.exe</span></a></li>
+            </ul>
+          </article>
+
+          <article class="os-card" data-os="linux" aria-labelledby="os-linux">
+            <div class="os-head">
+              <span class="os-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 4 3-4 3M13 15h4"/></svg>
+              </span>
+              <div>
+                <h3 id="os-linux">Linux</h3>
+                <p>Pacote .deb ou binário .tar.gz</p>
+              </div>
+            </div>
+            <div class="os-badge-slot">
+              <span class="badge" data-detected-badge hidden>Detetado neste computador</span>
+            </div>
+            <a class="os-primary" href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-linux-x86_64.deb">
+              <span class="os-primary-text">
+                <strong>Descarregar para Linux</strong>
+                <small>Debian/Ubuntu · .deb x64</small>
+              </span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+            </a>
+            <ul class="os-alternatives" aria-label="Outras opções para Linux">
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-linux-arm64.deb">Debian/Ubuntu ARM64 <span>.deb</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-linux-x86_64.tar.gz">Outras distribuições x64 <span>.tar.gz</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-linux-arm64.tar.gz">Outras distribuições ARM64 <span>.tar.gz</span></a></li>
+            </ul>
+          </article>
+
+          <article class="os-card" data-os="macos" aria-labelledby="os-macos">
+            <div class="os-head">
+              <span class="os-icon" aria-hidden="true">
+                <svg class="icon" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 19h18l-1.5-4h-15z"/></svg>
+              </span>
+              <div>
+                <h3 id="os-macos">macOS</h3>
+                <p>Instalador .pkg ou binário .tar.gz</p>
+              </div>
+            </div>
+            <div class="os-badge-slot">
+              <span class="badge" data-detected-badge hidden>Detetado neste computador</span>
+            </div>
+            <a class="os-primary" href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-macos-arm64.pkg">
+              <span class="os-primary-text">
+                <strong>Descarregar para macOS</strong>
+                <small>Apple Silicon · .pkg</small>
+              </span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 20h16"/></svg>
+            </a>
+            <ul class="os-alternatives" aria-label="Outras opções para macOS">
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-macos-x86_64.pkg">Mac com processador Intel <span>.pkg</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-macos-arm64.tar.gz">Apple Silicon <span>.tar.gz</span></a></li>
+              <li><a href="https://github.com/LeoSousa155/Caderno-Digital/releases/latest/download/CadernoDigital-macos-x86_64.tar.gz">Processador Intel <span>.tar.gz</span></a></li>
+            </ul>
+          </article>
+        </div>
+
+        <p class="download-footnote">Todos os botões apontam para a versão estável mais recente no GitHub Releases. <a href="https://github.com/LeoSousa155/Caderno-Digital/releases" target="_blank" rel="noopener noreferrer">Ver versões e notas de lançamento <span aria-hidden="true">→</span></a></p>
+
+        <div class="install-area" id="instalacao">
+          <p class="install-title">Instalação rápida</p>
+          <div class="install-grid">
+            <details class="install-note">
+              <summary>Instalar no Windows</summary>
+              <div class="install-body">
+                <p>Abre o ficheiro <code>.msi</code> e segue o instalador. A instalação é feita por utilizador, com atalho no menu Iniciar e escolha da pasta dos cadernos.</p>
+                <p>A versão portátil <code>.exe</code> não precisa de instalação: basta colocá-la numa pasta e executá-la.</p>
+              </div>
+            </details>
+            <details class="install-note">
+              <summary>Instalar no Linux</summary>
+              <div class="install-body">
+                <p>Instala o pacote Debian/Ubuntu com:</p>
+                <code class="install-command">sudo apt install ./CadernoDigital-linux-x86_64.deb</code>
+                <p>Para outras distribuições, extrai o <code>.tar.gz</code> e executa o binário. Usa o pacote ARM64 em computadores com esse processador.</p>
+              </div>
+            </details>
+            <details class="install-note">
+              <summary>Instalar no macOS</summary>
+              <div class="install-body">
+                <p>Abre o ficheiro <code>.pkg</code> e segue o instalador. O <strong>Caderno Digital.app</strong> fica instalado em <code>/Applications</code>.</p>
+                <p>Para desinstalar, arrasta a aplicação para o Lixo. Se usares o <code>.tar.gz</code>, coloca o binário na pasta que preferires.</p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="assets/icon-128.webp" width="128" height="128" alt="" loading="lazy">
+        </span>
+        <div>
+          <strong>Caderno Digital</strong>
+          <p>Apontamentos que se sentem como papel.</p>
+        </div>
+      </div>
+
+      <nav class="footer-links" aria-label="Ligações do rodapé">
+        <a href="#funcionalidades">Funcionalidades</a>
+        <a href="#download">Download</a>
+        <a href="https://github.com/LeoSousa155/Caderno-Digital" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/LeoSousa155/Caderno-Digital/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/LeoSousa155/Caderno-Digital/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Licença MIT</a>
+      </nav>
+
+      <div class="footer-note">
+        <span>Feito em Rust com egui · Site estático, sem cookies nem rastreio.</span>
+        <span>© 2026 Caderno Digital</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
